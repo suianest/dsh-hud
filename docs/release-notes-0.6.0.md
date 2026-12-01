@@ -126,3 +126,7 @@ restart DSH.
 `4c6d482d1d8d49af7239c1d82b21655fec761a46237a1d17f06692b7e74ac9b1`。
 
 全量单测 **137/137**。
+
+![Status & alerts](https://raw.githubusercontent.com/suianest/dsh-hud/main/screenshots/status-and-alert.png)
+
+- Blue band: an agent is running in DSH. Red dot: a turn finished while you were not looking at DSH; click the capsule to clear.

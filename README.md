@@ -109,6 +109,10 @@ MIT licensed.
 
 ![胶囊](https://cdn.jsdelivr.net/gh/suianest/dsh-hud@main/screenshots/capsule.png)
 
+**状态与提醒（0.6.0）**：DSH 有智能体在跑时，鲸鱼轮廓常驻一圈蓝色光带；一轮任务跑完则变红点（点一下就清，DSH 窗口在前台时自动视为已读）。
+
+![状态与提醒](https://cdn.jsdelivr.net/gh/suianest/dsh-hud@main/screenshots/status-and-alert.png)
+
 > 截图里的深蓝／金边配色来自下面推荐的社区皮肤，**不是 HUD 自带**；不装皮肤时面板会跟随 DSH 默认的浅色／深色主题。
 
 #### 推荐搭配：深海女仆工坊（UI 皮肤）
