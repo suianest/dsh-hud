@@ -28,6 +28,7 @@ const { app, BrowserWindow, ipcMain, nativeTheme, screen, Menu, shell, clipboard
 const { execFileSync, spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
+const macros = require('./macros'); // 0.6.0 quick macros for the palette
 
 const {
   PANEL,
@@ -44,6 +45,7 @@ const WebEmbed = require('./web-embed');
 const autostart = require('./autostart');
 const { loadConfig } = require('./config');
 const { menuItems: extensionMenuItems } = require('./extensions');
+const notify = require('./notify');
 
 // Where the capsule's「Token 补充」sends the user (DeepSeek usage/top-up page).
 const TOKEN_TOPUP_URL = 'https://platform.deepseek.com/usage';
@@ -99,6 +101,11 @@ class HudWindow {
     this._panelUserSize = null; // last panel size the user dragged to (t38 B1)
     this._paletteItems = null; // Map<id, run()> for the open palette (t35)
     this._pluginUpdate = null; // {current, latest} from the host plugin (P-14 A)
+    this._notifyFile = notify.stateFilePath(); // P-16 unread/glow state
+    this._notify = notify.loadNotifyFile(this._notifyFile);
+    this._notifyTimer = null; // re-emits once the 15s glow expires
+    this._macros = macros.loadMacros(macros.macroFilePath()); // 0.6.0 quick macros
+    this._status = { active: 0 }; // 0.6.0 running-turn indicator (status ring)
   }
 
   // True when transparent mode is active. DSH_HUD_OPAQUE=1 forces the opaque
@@ -148,6 +155,16 @@ class HudWindow {
 
     // 'screen-saver' level keeps the HUD above fullscreen apps too.
     win.setAlwaysOnTop(true, 'screen-saver');
+
+    // 诊断（临时）：任何把窗口显示出来的调用都记一条 + 调用方，用于排查
+    // 「窗口自己弹出」。正式修复后删掉。
+    for (const name of ['show', 'showInactive', 'focus', 'moveTop', 'setAlwaysOnTop']) {
+      if (typeof win[name] !== 'function') continue;
+      const orig = win[name].bind(win);
+      win[name] = (...args) => {
+        return orig(...args);
+      };
+    }
 
     this.win = win;
     this.web = new WebEmbed(win);
@@ -210,7 +227,9 @@ class HudWindow {
     if (wasPanel) this._armReveal();
   }
 
-  showPanel() {
+  showPanel(options = {}) {
+    const wantFocus = options.focus !== false;
+    diag(`showPanel enter mode=${this.mode} visible=${!!this.win && this.win.isVisible()} focus=${wantFocus}`);
     // 重拉守卫（D4）：面板已展开且可见时，重复 showPanel 只做聚焦，不重排/
     // 不重挂载 WebContentsView，避免插件反复 re-launch 时反复抢焦点。
     if (
@@ -219,16 +238,32 @@ class HudWindow {
       !this.win.isDestroyed() &&
       this.win.isVisible()
     ) {
-      this.win.focus();
-      if (this.web) this.web.focus();
+      // 面板已经开着时不再抢前台：只有显式要求（控制消息 / 用户点击）
+      // 才 focus。宏复制走 focus:false，避免把用户正在打字的 DSH 顶掉。
+      if (wantFocus) {
+        diag('showPanel guard -> focus()');
+        this.win.focus();
+        if (this.web) this.web.focus();
+      }
       this._emitState();
       return;
     }
     const expanding = this.mode !== 'panel';
     this.mode = 'panel';
+    // 打开面板就等于「看到了」，把还在发光/红点的完成提醒清掉（user 2026-12-01）。
+    this.clearNotify('panel-open');
     const pos = this._panelPosition(this._panelSize());
     // 胶囊→面板：窗口先放大，胶囊 DOM 在新尺寸下会错位一帧（用户 2026-11-16）。
+    // Always hide before the resize: the window may still be showing the
+    // capsule layout, and resizing first paints it in the new geometry for a
+    // frame (left-top whale residue, user 2026-12-01).
+    // 用户 2026-12-01：展开时只压透明度（不 hide 窗口），手感更好，
+    // 也保留了「渲染层画好再显示」的防残影效果。
     if (expanding) this._holdReveal();
+    // P-18: emit the panel state before resizing. On the first expand after an
+    // update the renderer may not have switched layouts yet; resizing first
+    // paints the capsule icon scaled up to the whole window for one frame.
+    if (expanding) this._emitState();
     this._applyBounds(pos, this._panelSize());
     this.win.show();
     // 焦点策略(展开)：聚焦窗口；renderer 收到 state=panel 后上报 #web-host
@@ -248,9 +283,16 @@ class HudWindow {
   // the old layout is shown in the new geometry. Hiding the window content for
   // that single frame removes the glitch. The renderer acks with hud:painted
   // after two rAFs; a timer is the fallback if the ack never arrives.
-  _holdReveal() {
+  _holdReveal(forceHide = false) {
     if (!this.win || this.win.isDestroyed()) return;
     this._revealPending = true;
+    // On the very first expand after launch setOpacity(0) is not always applied
+    // before the resize, so the stale capsule paints in the new geometry for a
+    // frame (user 2026-12-01). Hiding the window outright removes that frame.
+    if (forceHide && this.win.isVisible()) {
+      this._revealWasHidden = true;
+      try { this.win.hide(); } catch { /* not supported */ }
+    }
     try { this.win.setOpacity(0); } catch { /* not supported */ }
   }
 
@@ -268,6 +310,10 @@ class HudWindow {
     if (!this._revealPending) return;
     this._revealPending = false;
     if (this.win && !this.win.isDestroyed()) {
+      if (this._revealWasHidden) {
+        this._revealWasHidden = false;
+        try { this.win.showInactive(); } catch { /* not supported */ }
+      }
       try { this.win.setOpacity(1); } catch { /* not supported */ }
     }
   }
@@ -395,6 +441,7 @@ class HudWindow {
   // force the panel open). Visible -> raise/focus; not visible -> no-op.
   focusIfVisible() {
     if (!this.win || this.win.isDestroyed()) return;
+    diag(`focusIfVisible visible=${this.win.isVisible()} mode=${this.mode}`);
     if (!this.win.isVisible()) return; // 不可见则不弹面板
     this.win.focus();
     if (this.mode === 'panel' && this.web) this.web.focus();
@@ -1062,6 +1109,7 @@ class HudWindow {
   // fade/scale-out and then reports hud:collapse-done; a main-side fallback
   // timer guarantees the resize even if the renderer never answers.
   collapse() {
+    diag(`collapse enter mode=${this.mode} animatingOut=${this._animatingOut}`);
     if (this.mode !== 'panel' || this._animatingOut) return;
     // The palette detaches the embedded view; collapsing first would leave it
     // detached and _paletteOpen stuck, killing Ctrl+K (t38 H1).
@@ -1076,6 +1124,10 @@ class HudWindow {
   }
 
   _finishCollapse() {
+    this._lastCollapseAt = Date.now();
+    // The click that collapsed the panel may still be pressed (or its mouseup
+    // may arrive late); remember where the cursor was so a stale event can be
+    // told apart from a real click on the freshly shrunk capsule.
     if (this._collapseTimer) {
       clearTimeout(this._collapseTimer);
       this._collapseTimer = null;
@@ -1230,6 +1282,99 @@ class HudWindow {
     this._emitState();
   }
 
+  // P-16: the host plugin reports a finished turn. Only `done` is visualised;
+  // everything else is logged and ignored (user 2026-11-29).
+  setNotify(data) {
+    // User 2026-12-01 (option B): a completion that is already on screen still
+    // counts as unread, but must not light the capsule — only the dot remains as
+    // a record. Two cases qualify: the panel is open, or DSH itself is in front.
+    const silentReason = this._notifySilentReason();
+    if (silentReason) {
+      const silent = notify.applyNotify(this._notify, data, Date.now(), { silent: true });
+      if (!silent.changed) {
+        this._log(`notify ignored: kind=${data && data.kind}`);
+        return false;
+      }
+      this._notify = silent.state;
+      notify.saveNotifyFile(this._notifyFile, this._notify);
+      this._emitState();
+      this._log(`notify recorded silently: unread=${this._notify.unread} (${silentReason}, kind=${data && data.kind})`);
+      return true;
+    }
+    const before = notify.phaseOf(this._notify);
+    const res = notify.applyNotify(this._notify, data);
+    if (!res.changed) {
+      this._log(`notify ignored: kind=${data && data.kind}`);
+      return false;
+    }
+    this._notify = res.state;
+    notify.saveNotifyFile(this._notifyFile, this._notify);
+    this._armNotifyTimer();
+    this._emitState();
+    const after = notify.phaseOf(this._notify);
+    this._log(`notify: unread=${this._notify.unread} phase=${before}->${after} session=${data && data.sessionId}`);
+    return true;
+  }
+
+  // Why a completion should not glow right now ('' means "announce normally").
+  _notifySilentReason() {
+    if (this.mode === 'panel' && this.win && !this.win.isDestroyed() && this.win.isVisible()) {
+      return 'panel is open';
+    }
+    if (this._dshIsForeground()) return 'dsh in foreground';
+    return '';
+  }
+
+  // Clicking the capsule acknowledges the badge. Expansion is handled by the
+  // drag-end path in main and stays independent of this (user 2026-11-29).
+  clearNotify(reason = 'click') {
+    if (notify.phaseOf(this._notify) === 'idle') return false;
+    this._notify = notify.clearNotify(this._notify);
+    notify.saveNotifyFile(this._notifyFile, this._notify);
+    if (this._notifyTimer) {
+      clearTimeout(this._notifyTimer);
+      this._notifyTimer = null;
+    }
+    this._log(`notify cleared by ${reason}`);
+    this._emitState();
+    return true;
+  }
+
+  // Schedule one re-emit at the glow deadline so the capsule flips to the dot
+  // without a repeating timer (and without depending on renderer clocks).
+  _armNotifyTimer() {
+    if (this._notifyTimer) {
+      clearTimeout(this._notifyTimer);
+      this._notifyTimer = null;
+    }
+    const left = this._notify.glowUntil - Date.now();
+    if (!(left > 0)) return;
+    this._notifyTimer = setTimeout(() => {
+      this._notifyTimer = null;
+      this._log('notify glow expired -> dot');
+      this._emitState();
+    }, Math.min(left + 20, 60_000));
+    if (typeof this._notifyTimer.unref === 'function') this._notifyTimer.unref();
+  }
+
+  // P-19: the plugin (inside the DSH host, outside this app's job) samples the
+  // foreground process and pushes a `foreground` control message. A probe run
+  // from this process always reports NULL because of the job's UI restrictions,
+  // so detection must live on the DSH side (measured 2026-12-01).
+  noteForeground(data) {
+    if (process.env.DSH_HUD_NO_FOCUS_WATCH === '1') return;
+    if (!data || data.app !== 'dsh') return;
+    this._dshForegroundAt = Date.now();
+    if (this._notify.unread > 0) {
+      this._log('notify cleared by dsh-focus');
+      this.clearNotify('dsh-focus');
+    }
+  }
+
+  _dshIsForeground() {
+    return Date.now() - (this._dshForegroundAt || 0) < FOCUS_FRESH_MS;
+  }
+
   _copyPluginGuide() {
     const latest = this._pluginUpdate ? this._pluginUpdate.latest : 'latest';
     const text = `pnpm add dsh-hud-capsule@${latest}`;
@@ -1238,12 +1383,63 @@ class HudWindow {
     this._closePalette();
   }
 
+  // 0.6.0: run a macro straight into the embedded DSH composer.
+  // 0.6.1: 以前只写剪贴板，用户还得自己 Ctrl+V（用户 2026-12-01 反馈体验差）。
+  // 现在：写剪贴板 → 收起命令面板（顺带把焦点还给内嵌页）→ 调 webContents.paste()。
+  // 剪贴板里仍保留宏正文，paste 万一没落进输入框还能手动补。
+  _copyMacro(macro) {
+    if (!macro || !macro.text) return;
+    try { clipboard.writeText(macro.text); } catch { /* no clipboard */ }
+    this._closePalette();
+    // 面板本来就开着（宏只能从面板里的命令面板触发）；再调 showPanel 只会
+    // 抢一次前台，把用户的 DSH 窗口顶下去（用户 2026-12-01）。
+    if (this.mode !== 'panel') this.showPanel({ focus: false });
+    const wc = this.web && this.web.view && this.web.view.webContents;
+    const paste = () => {
+      try {
+        if (!wc || (typeof wc.isDestroyed === 'function' && wc.isDestroyed())) {
+          this._log(`palette: macro copied (${macro.id}) — no web view, paste skipped`);
+          return;
+        }
+        if (typeof wc.focus === 'function') wc.focus();
+        if (typeof wc.paste !== 'function') {
+          this._log(`palette: macro copied (${macro.id}) — paste unavailable`);
+          return;
+        }
+        wc.paste();
+        this._log(`palette: macro pasted (${macro.id})`);
+      } catch (err) {
+        this._log(`palette: macro paste failed (${err && err.message})`);
+      }
+    };
+    // attach + focus 都是同步的，直接贴；不需要等下一帧。
+    paste();
+  }
+
+  // 0.6.0: running-turn count pushed by the plugin (agent/status transitions).
+  setStatus(data) {
+    const active = data && Number.isFinite(Number(data.active)) ? Math.max(0, Number(data.active)) : 0;
+    const changed = active !== this._status.active;
+    this._status = { active };
+    if (changed) {
+      this._log(`status: active=${active}`);
+      this._emitState();
+    }
+    // The watcher runs while a turn is in flight, so a completion that lands
+    // while DSH is in front can be judged immediately (P-19).
+  }
+
   _emitState() {
     if (this.win && !this.win.isDestroyed()) {
       const payload = { mode: this.mode, opaque: !this.isTransparent() };
       // Only present when the host plugin reported a newer npm release, so the
       // common payload keeps its original shape (tests + renderer both rely on it).
       if (this._pluginUpdate) payload.pluginUpdate = this._pluginUpdate;
+      // P-16: 'glow' (red outline) while a finished turn is fresh, then 'dot'.
+      const alertPhase = notify.phaseOf(this._notify);
+      if (alertPhase !== 'idle') payload.alert = { phase: alertPhase, unread: this._notify.unread };
+      // 0.6.0: only present while turns are running, same shape-preserving rule.
+      if (this._status.active > 0) payload.status = { active: this._status.active };
       this.win.webContents.send('hud:state', payload);
     }
   }
@@ -1366,7 +1562,6 @@ class HudWindow {
         this._applyBounds(p, size);
       }
       this.dragSession = null;
-      diag(`drag-end moved=${moved} content=${JSON.stringify(this.win.getContentSize())}`);
       if (moved) {
         let [px, py] = this.win.getPosition();
         if (this.mode === 'capsule') {
@@ -1378,14 +1573,20 @@ class HudWindow {
           this.state.panel = { x: px, y: py };
         }
         saveState(this.state);
+        // A click that arrives right after a drag is the tail of the drag
+        // gesture (the window moved under the cursor), not a new intent.
       } else if (this.mode === 'capsule') {
-        // A click (no movement) on the capsule expands it.
+        // User 2026-12-01: revert the time-window / cursor-position click guard —
+        // it swallowed honest clicks (collapse then immediately reopen). A rare
+        // stray re-delivered click that reopens the panel is the lesser evil.
         this.showPanel();
       }
       // 拖动结束：若期间 web-bounds 上报被抑制（t14 #24），补一次最终尺寸。
       this._syncWebBounds();
     };
-    this._onCollapse = () => this.collapse();
+    this._onCollapse = () => {
+      this.collapse();
+    };
     // Renderer finished the collapse animation -> perform the actual resize.
     this._onCollapseDone = () => {
       if (this._animatingOut) this._finishCollapse();
@@ -1474,6 +1675,8 @@ class HudWindow {
     ipcMain.on('hud:palette-exec', this._onPaletteExec);
     ipcMain.on('hud:palette-close', this._onPaletteClose);
     ipcMain.on('hud:palette-open-request', this._onPaletteOpenRequest);
+    this._onNotifyClear = () => this.clearNotify();
+    ipcMain.on('hud:notify-clear', this._onNotifyClear);
   }
 
   // Re-apply the last reported #web-host rect (called after a drag so any
@@ -1511,6 +1714,15 @@ class HudWindow {
         id: 'plugin-update',
         label: `插件有新版本 v${this._pluginUpdate.latest}（复制升级命令）`,
         run: () => this._copyPluginGuide(),
+      });
+    }
+    // 0.6.0: quick macros. Selecting one copies the text and opens the panel so
+    // the user can paste it into the composer (no guessing at DSH internals).
+    for (const m of this._macros) {
+      builtin.push({
+        id: `macro-${m.id}`,
+        label: `${m.builtin ? '宏' : '我的宏'} · ${m.label}`,
+        run: () => this._copyMacro(m),
       });
     }
     const items = builtin.slice();
@@ -1670,3 +1882,7 @@ module.exports = HudWindow;
 // Reveal handshake: how long to wait for the renderer's paint ack before
 // showing the window anyway (a dropped ack must never leave it invisible).
 const REVEAL_FALLBACK_MS = 160;
+// P-19: a long-lived watcher streams the foreground process name; the badge
+// only clears on two consecutive DSH samples. FOCUS_FRESH_MS bounds how old a
+// sample may be before it is ignored for the "was DSH in front?" decision.
+const FOCUS_FRESH_MS = 1000;

@@ -52,6 +52,7 @@ class MockWebContents extends EventEmitter {
     this.css = [];
     this.focused = 0;
     this.devtools = 0;
+    this.pasted = 0;
   }
 
   send(channel, payload) {
@@ -75,6 +76,10 @@ class MockWebContents extends EventEmitter {
 
   focus() {
     this.focused += 1;
+  }
+
+  paste() {
+    this.pasted += 1;
   }
 
   openDevTools() {

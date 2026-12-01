@@ -560,6 +560,9 @@ class WebEmbed {
   }
 
   focus() {
+    // diag (temporary): who is activating the embedded view?
+    try {
+    } catch { /* ignore */ }
     if (this.view) this.view.webContents.focus();
   }
 

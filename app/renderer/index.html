@@ -8,6 +8,8 @@
   <body class="state-capsule">
     <!-- ======================= 胶囊态 (resident capsule) ======================= -->
     <div id="capsule" class="shell capsule-shell">
+      <!-- P-16: unread badge, shown only after the 15s red glow expires -->
+      <div class="capsule-dot" id="capsule-dot" hidden aria-hidden="true"></div>
       <div class="capsule-icon" id="capsule-drag" title="左键展开 · 拖动移动 · 右键菜单">
         <img class="capsule-whale" src="whale.svg" alt="DSH" draggable="false" />
         <svg class="capsule-outline" viewBox="0 0 50 50" aria-hidden="true">

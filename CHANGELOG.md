@@ -9,6 +9,125 @@
 - 插件（`plugin/package.json`）独立版本，改协议时双方 `protocolVersion` 必须对齐；
 - 每个版本的条目在发版前写好，正文直接复制进 GitHub Release。
 
+## [App 0.6.0] - 2026-11-30
+
+> 合并版：本轮三件功能一起发。应用侧（Electron）与插件侧同时到 **0.6.0**。
+
+### Added
+
+- **快捷指令面板**：命令面板里新增 6 条内置「宏」（审查改动 / 解释报错 / 总结这段对话 /
+  写提交信息 / 补测试 / 写周报），选中即把文本直接插入面板里的 DSH 输入框（无需再 Ctrl+V）。
+  可用 `%LOCALAPPDATA%\dsh-hud\macros.json` 追加自己的宏（`[{id,label,text}]`），
+  内置 id 不会被覆盖；文件损坏或不存在时静默回退到内置列表。
+- **会话状态环**：任一 DSH 会话在跑时，胶囊沿鲸鱼轮廓出现蓝色光带（与悬停同款、仅换色），
+  全部空闲后自动消失。插件侧订阅 `agent/status`（`running`/`idle`），250 ms 合并后推送计数；
+  与红色完成提醒可同时存在（红改走外发光，蓝带保留）。
+- **红点跟随 DSH 前台**：把前台窗口探测从 HUD 移到插件侧（HUD 进程受 Windows Job 的 UI 限制，
+  `GetForegroundWindow()` 恒为 NULL）。DSH 拿到前台且存在未读红点时，自动清除并记
+  `notify cleared by dsh-focus`；任务完成瞬间 DSH 已在前台则直接不亮灯。
+
+### Changed
+
+- **宏改为「点击即插入」**：选中宏不再只复制到剪贴板，而是直接 `webContents.paste()` 进内嵌 DSH 的输入框
+  （面板已在展开态时不抢焦点），日志 `palette: macro pasted (<id>)`。
+- **通知在面板已展开时跳过**：如果完成提醒到达时用户正开着面板，不再亮红描边/红点，并且打开面板即视为已读
+  （`notify cleared by panel-open`），避免「看着对话却还在闪」。
+- **模式切换才播动画**（2026-12-01 修复）：`hud:state` 在每轮开始/结束都会推，旧实现每次都重播展开动画，
+  看起来像「面板被收起又弹开」。现在只有胶囊↔面板真正切换时才播。
+- **首次展开先隐藏再显示**（2026-12-01 修复）：窗口尺寸落后于渲染层时会在新几何里先画一帧胶囊，
+  表现为左上角闪一下图标。展开前先 `hide()`，等 `hud:painted`（含 160 ms 兜底）再 `showInactive()`。
+
+### Fixed
+
+- **窗口边缘白闪**：透明无边框窗口在内容重绘瞬间最外 1–2 px 会漏出桌面。`.panel-card` 增加
+  `box-shadow: inset 0 0 0 1.5px #0d1120`，把边缘画在卡片内部盖住。
+- **拖动胶囊后的补发点击**：拖动松手后系统会补发一次 mousedown/mouseup，被误判成「点击展开」。
+  现在「光标未离开落点」就忽略点击；收起后 2 s 内同位置也忽略。
+- **白描边丢失**：`--line` 随 DSH 主题变深，浅色页面下黑鲸鱼没有描边。改为与主题无关的固定三层
+  `drop-shadow`（0.6 px 暗边 + 1.2 px 白边 + 1 px 投影）。
+- **命令面板重复项 / 焦点抢占**：`_copyMacro` 不再对已展开的面板调用 `focus()`。
+
+### Tests
+
+- 新增 `macros.test.cjs`（5）、`plugin-status.test.mjs`（4）、`notify.test.cjs`（7）、
+  `plugin-notify.test.mjs`（9）、`plugin-foreground.test.mjs`（2）；`hud-window.test.cjs` 追加 9 条；
+  全量 **137/137**。
+
+## [0.6.0] - 2026-11-30
+
+### Added
+
+- 插件订阅 `agent/status`，按 agent id 维护运行集合，250 ms 去抖后写
+  `control.json {action:"status", data:{active, at}}`；`DSH_HUD_NO_STATUS=1` 可关闭。
+- 插件新增 `installForegroundWatch()`：长驻 PowerShell 每 500 ms 采前台进程名，连续 2 次命中
+  `DeepSeek Harness` 才推送 `control.json {action:"foreground", data:{app:"dsh"}}`（5 s 内不重复）；
+  `DSH_HUD_NO_FOCUS_WATCH=1` 可关闭，看门狗在 4 s 无样本时重启子进程。
+
+## [App 0.5.13] - 2026-11-30
+
+### Added
+
+- **P-16 通知中心**：DSH 完成一轮任务后，胶囊沿鲸鱼轮廓红色描边呼吸（15 s），
+  随后变成右上角 8 px 红点；点击胶囊即清除红点并展开面板（清除与展开互不阻塞）。
+  只处理正常完成（`completed`），错误/中断/超时只写日志、不亮灯；不发系统通知。
+- 状态用绝对时间戳 `glowUntil` 落盘（`%LOCALAPPDATA%\dsh-hud\notify-state.json`），
+  重启后未读直接进红点，不补发光。
+
+### Fixed
+
+- 红色发光的范围收到「只沿轮廓」：线宽 0.9–1.05 px、贴边光晕 1 px，不再整只鲸鱼泛红。
+
+### Tests
+
+- `notify.test.cjs`（7 条）、`hud-window.test.cjs` +1、插件 `plugin-notify.test.mjs`（9 条）；全量 **115/115**。
+
+## [0.5.13] - 2026-11-30
+
+### Added
+
+- **P-16 事件源**：插件订阅 `session/event`，只认 `turn/end` + `reason.kind === 'completed'`、
+  跳过 `subagent` 会话；同一会话 60 s 去重、全局 5 s 合并窗口累加 `count`，
+  通过 `control.json {action:"notify"}` 通知 HUD。
+
+### Tests
+
+- `plugin-notify.test.mjs` 9 条（完成/错误区分、子代理忽略、去重、合并、env 关闭、dispose、异常不外抛）。
+
+## [App 0.5.12] - 2026-11-28
+
+### Fixed
+
+- **P-15-2 让路**：插件的 `reload` 提示不再打断正在进行的导航。视图处于
+  `401 → 错误页 → token 重试` 序列时，旧实现会 `stop()` 掉在途导航
+  （日志 `web load: cancelled the in-flight navigation`），面板空 8–15 秒；
+  现在改为等导航结束（最多约 3 秒）再刷新，空闲时立即刷新。
+  `control.json {action:"reload"}` 走新的 `reloadWebDeferred()`。
+
+### Tests
+
+- `hud-window.test.cjs`: nudge reload 在导航进行中不发起第二次 load、不调用 `stop()`，
+  导航结束后恰好刷新一次。
+- 全量 98/98。
+
+## [0.5.12] - 2026-11-28
+
+### Fixed
+
+- **P-15-1 apply 幂等**：同一 DSH 进程内重复挂载插件时，第二次 `apply()`
+  直接跳过（日志 `apply skipped (duplicate)`），不再重复写自启、拉 HUD、
+  建快捷方式；dispose 时从集合移除，正常 reload 不受影响。
+- **P-15-2 discovery.port 类型**：`discovery.json` 的 `port` 由字符串改为数字
+  （契约文档见 `docs/discovery-contract.md`）。
+
+### Added
+
+- `docs/discovery-contract.md`：discovery / control / ipc 三类文件的字段与兼容规则。
+
+### Tests
+
+- `plugin.test.mjs`: `apply skipped (duplicate)` 用例、`port` 类型断言。
+- `plugin-ipc.test.mjs`: 双目录互踢回归（8 条）。
+
 ## [0.5.11] - 2026-11-24
 
 ### Fixed
@@ -62,6 +181,7 @@
 - 新增 `tests/e2e/unit/plugin-ipc.test.mjs`（8 条）：覆盖 id 去重、数字/ISO 时间戳过期、TTL 边界，
   以及「两个目录不同 id 不再互踢」的循环回归；全量 **96/96**。
 - `artifacts/harness-ipc.mjs` 真机 harness 两个场景（stale / legacy）均通过。
+
 ## [0.5.9] - 2026-11-22
 
 ### Changed
@@ -268,7 +388,6 @@
   不再从 `getBounds()` 回读被 Windows 隐藏边框污染的尺寸。
 - **首启闪深色（L1）**：`_loadTheme()` 在 `theme.json` 缺失时回退 `nativeTheme.shouldUseDarkColors`。
 
-
 ## [0.3.0] - 2026-11-09
 
 ### Added
@@ -306,37 +425,3 @@
   自绘错误页，带「重试 / 启动 DSH」两个按钮与自动重连。
 - 开机自启（`app.setLoginItemSettings`）与右键退出；首次运行不主动触碰登录项。
 
-## [App 0.5.12] - 2026-11-28
-
-### Fixed
-
-- **P-15-2 让路**：插件的 `reload` 提示不再打断正在进行的导航。视图处于
-  `401 → 错误页 → token 重试` 序列时，旧实现会 `stop()` 掉在途导航
-  （日志 `web load: cancelled the in-flight navigation`），面板空 8–15 秒；
-  现在改为等导航结束（最多约 3 秒）再刷新，空闲时立即刷新。
-  `control.json {action:"reload"}` 走新的 `reloadWebDeferred()`。
-
-### Tests
-
-- `hud-window.test.cjs`: nudge reload 在导航进行中不发起第二次 load、不调用 `stop()`，
-  导航结束后恰好刷新一次。
-- 全量 98/98。
-
-## [0.5.12] - 2026-11-28
-
-### Fixed
-
-- **P-15-1 apply 幂等**：同一 DSH 进程内重复挂载插件时，第二次 `apply()`
-  直接跳过（日志 `apply skipped (duplicate)`），不再重复写自启、拉 HUD、
-  建快捷方式；dispose 时从集合移除，正常 reload 不受影响。
-- **P-15-2 discovery.port 类型**：`discovery.json` 的 `port` 由字符串改为数字
-  （契约文档见 `docs/discovery-contract.md`）。
-
-### Added
-
-- `docs/discovery-contract.md`：discovery / control / ipc 三类文件的字段与兼容规则。
-
-### Tests
-
-- `plugin.test.mjs`: `apply skipped (duplicate)` 用例、`port` 类型断言。
-- `plugin-ipc.test.mjs`: 双目录互踢回归（8 条）。

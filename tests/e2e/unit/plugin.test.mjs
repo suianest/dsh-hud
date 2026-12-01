@@ -23,6 +23,7 @@ import { pathToFileURL } from 'node:url';
 // Unit tests must never touch real machine state: no Startup\dsh-hud.cmd, no
 // scheduled-task rewrite, no 150 MB release download, no follow-DSH launch.
 // Tests that exercise those paths opt back in explicitly (withPackagedHud).
+process.env.DSH_HUD_NO_FOCUS_WATCH = '1';
 process.env.DSH_HUD_NO_LAUNCH_TASK = '1';
 process.env.DSH_HUD_NO_STARTMENU = '1';
 process.env.DSH_HUD_NO_AUTO_INSTALL = '1';

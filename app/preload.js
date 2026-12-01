@@ -64,5 +64,9 @@ contextBridge.exposeInMainWorld('hud', {
     ipcRenderer.on('hud:palette-close', () => callback());
   },
   paletteExec: (id) => ipcRenderer.send('hud:palette-exec', { id }),
+
+  // P-16: clicking the capsule acknowledges the red dot. Kept separate from
+  // the expand action so the two behaviours stay independent.
+  clearNotify: () => ipcRenderer.send('hud:notify-clear'),
   paletteClose: () => ipcRenderer.send('hud:palette-close'),
 });

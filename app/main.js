@@ -124,7 +124,7 @@ if (!gotLock) {
   let hud = null;
   let control = null;
 
-  app.on('second-instance', () => {
+  app.on('second-instance', (_event, argv) => {
     // 重拉去抖（D4）：不再无条件 showPanel。仅当窗口可见时聚焦；不可见
     // （例如启动早期）不弹面板。实际的 show/toggle 由 control.json 通道驱动。
     if (hud) hud.focusIfVisible();
@@ -180,6 +180,14 @@ if (!gotLock) {
         // P-14(A): the plugin noticed a newer npm release; surface it in the HUD.
         'plugin-update': (obj) => {
           if (hud && obj && obj.data) hud.setPluginUpdate(obj.data);
+        },
+        // P-16: a chat turn finished; light the capsule (glow -> dot).
+        notify: (obj) => {
+          if (hud && obj && obj.data) hud.setNotify(obj.data);
+        },
+  'foreground': (obj) => { if (hud && obj && obj.data) hud.noteForeground(obj.data); },
+        status: (obj) => {
+          if (hud && obj && obj.data) hud.setStatus(obj.data);
         },
       },
       { statePath: path.join(app.getPath('userData'), 'control-state.json') }

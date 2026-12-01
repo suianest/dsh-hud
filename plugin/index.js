@@ -418,6 +418,260 @@ export function requestVerdict(req, handledIds, now = Date.now(), ttlMs = 120_00
   if (Number.isFinite(stamp) && now - stamp > ttlMs) return 'expired';
   return 'handle';
 }
+
+// --- turn-done notifications (control.json action: "notify") ----------------
+// One normally finished conversation turn is a "done" ping for the capsule, but
+// turns end far faster than anyone wants to be pinged, so:
+//   - one session is counted at most once per minute (NOTIFY_DEDUPE_MS);
+//   - whatever lands in the next 5 s is fused into ONE control write whose
+//     `count` says how many turns finished (NOTIFY_FLUSH_MS).
+// Aborted / blocked / error / max-tokens / interrupted / forked endings are NOT
+// "task done" (they need the user's attention), and a subagent finishing is
+// internal noise. The listener must never influence the turn itself, so the
+// handler swallows every error and DSH_HUD_NO_NOTIFY=1 registers nothing at all.
+export const NOTIFY_DEDUPE_MS = 60_000;
+export const NOTIFY_FLUSH_MS = 5_000;
+
+/**
+ * Pure gate for one Host `session/event` payload: announce only a normally
+ * completed turn of a top-level conversation.
+ *
+ * @param {{type?: string, data?: {reason?: {kind?: string}}}|null|undefined} event
+ * @param {{id?: string, header?: {origin?: string, id?: string}}|null|undefined} session
+ * @returns {boolean}
+ */
+export function shouldNotifyTurn(event, session) {
+  if (!event || event.type !== 'turn/end') return false;
+  if (event.data?.reason?.kind !== 'completed') return false;
+  return session?.header?.origin !== 'subagent';
+}
+
+/**
+ * Register the `session/event` listener that converts finished turns into
+ * `control.json` notifications. Lives outside apply() so the handler, the 60 s
+ * dedupe window and the 5 s coalescing can be tested with a fake ctx.
+ *
+ * @param {object} [opts]
+ * @param {object} [opts.ctx] Cordis context; needs `on` (absent → no-op, e.g. a test double)
+ * @param {(action: string, data?: object) => void} [opts.sendControl] control.json writer
+ * @param {(...args: any[]) => void} [opts.log] diagnostics sink
+ * @param {Record<string, string|undefined>} [opts.env] environment (default process.env)
+ * @param {() => number} [opts.now] clock, injectable for the dedupe test
+ * @param {(fn: Function, ms: number) => any} [opts.setTimer] timer impl
+ * @param {(t: any) => void} [opts.clearTimer] timer impl
+ * @returns {() => void} disposer: unregisters the listener and drops the buffer
+ */
+// 0.6.0 running-turn indicator: track how many agents are running and push the
+// count to the HUD so it can show a thin blue ring on the capsule. One shared
+// 250 ms timer keeps a burst of status flips to a single control write.
+// P-19: the HUD app runs inside a Windows job whose UI restrictions make
+// GetForegroundWindow return NULL for its children (measured 2026-12-01), so
+// the foreground probe has to run from the DSH host instead. This watcher keeps
+// one PowerShell alive while the plugin is loaded and pushes a control message
+// whenever DSH becomes the foreground app.
+const FOREGROUND_PS = "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class FgW3 { [DllImport(\"user32.dll\")] public static extern IntPtr GetForegroundWindow(); [DllImport(\"user32.dll\")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p); }'; while ($true) { $n = '?'; try { $h = [FgW3]::GetForegroundWindow(); $p = 0; [void][FgW3]::GetWindowThreadProcessId($h, [ref]$p); if ($p -gt 0) { try { $n = [System.Diagnostics.Process]::GetProcessById([int]$p).ProcessName } catch { $n = '?' } } } catch { }; [Console]::Out.WriteLine($n); [Console]::Out.Flush(); Start-Sleep -Milliseconds 500 }";
+
+export function installForegroundWatch(opts) {
+  const { sendControl, log, spawn: spawnImpl, after: setTimeoutImpl, cancel: clearTimeoutImpl } = opts;
+  if (process.env.DSH_HUD_NO_FOCUS_WATCH === '1') return () => {};
+  const spawnFn = spawnImpl || spawn;
+  const schedule = setTimeoutImpl || setTimeout;
+  const unschedule = clearTimeoutImpl || clearTimeout;
+
+  let child = null;
+  let hits = 0;
+  let lastSentAt = 0;
+  let lastSampleAt = 0;
+  let watchdog = null;
+  let disposed = false;
+
+  const onLine = (line) => {
+    lastSampleAt = Date.now();
+    const isDsh = /^deepseek harness$/i.test(line);
+    if (!isDsh) {
+      hits = 0;
+      return;
+    }
+    hits += 1;
+    if (hits >= 2 && Date.now() - lastSentAt > 5000) {
+      lastSentAt = Date.now();
+      log('foreground: dsh');
+      try { sendControl('foreground', { app: 'dsh', at: lastSentAt }); } catch { /* best effort */ }
+    }
+  };
+
+  const start = () => {
+    if (disposed) return;
+    try {
+      child = spawnFn('powershell.exe', [
+        '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', FOREGROUND_PS,
+      ], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    } catch (err) {
+      log('foreground watch unavailable: ' + (err && err.message));
+      return;
+    }
+    hits = 0;
+    let buffered = '';
+    if (child.stdout) {
+      if (child.stdout.setEncoding) child.stdout.setEncoding('utf8');
+      child.stdout.on('data', (chunk) => {
+        buffered += chunk.toString();
+        let idx;
+        while ((idx = buffered.indexOf('\n')) >= 0) {
+          const line = buffered.slice(0, idx).trim();
+          buffered = buffered.slice(idx + 1);
+          if (line) onLine(line);
+        }
+      });
+    }
+    const gone = () => { if (child) child = null; };
+    child.on('error', gone);
+    child.on('close', gone);
+    watchdog = setInterval(() => {
+      if (disposed) return;
+      if (child && Date.now() - lastSampleAt < 4000) return;
+      if (child) { try { child.kill(); } catch { /* gone */ } child = null; }
+      start();
+    }, 3000);
+    if (watchdog.unref) watchdog.unref();
+  };
+
+  start();
+  log('foreground watch started');
+  return () => {
+    disposed = true;
+    if (watchdog) { clearInterval(watchdog); watchdog = null; }
+    if (child) { try { child.kill(); } catch { /* gone */ } child = null; }
+  };
+}
+
+export function installStatusWatch(opts) {
+  const { ctx, sendControl, log } = opts || {};
+  if (!ctx || typeof ctx.on !== 'function') return () => {};
+  if (process.env.DSH_HUD_NO_STATUS === '1') return () => {};
+  const active = new Set();
+  let timer = null;
+  let disposed = false;
+  const flush = () => {
+    timer = null;
+    if (disposed) return;
+    try {
+      sendControl('status', { active: active.size, at: Date.now() });
+      log('status: active=' + active.size);
+    } catch (err) {
+      log('status write failed: ' + (err && err.message));
+    }
+  };
+  const schedule = () => {
+    if (timer || disposed) return;
+    timer = setTimeout(flush, 250);
+    if (typeof timer.unref === 'function') timer.unref();
+  };
+  const handler = (payload) => {
+    try {
+      const id = payload && payload.agent && payload.agent.id;
+      if (!id) return;
+      if (payload.status === 'running') active.add(String(id));
+      else active.delete(String(id));
+      schedule();
+    } catch (err) {
+      log('status handler failed: ' + (err && err.message));
+    }
+  };
+  const disposeEvent = ctx.on('agent/status', handler);
+  return () => {
+    disposed = true;
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    active.clear();
+    if (typeof disposeEvent === 'function') disposeEvent();
+  };
+}
+
+export function installTurnNotify({
+  ctx,
+  sendControl,
+  log = () => {},
+  env = process.env,
+  now = () => Date.now(),
+  setTimer = setTimeout,
+  clearTimer = clearTimeout,
+} = {}) {
+  if (env && env.DSH_HUD_NO_NOTIFY === '1') return () => {};
+  const on = ctx && typeof ctx.on === 'function' ? ctx.on.bind(ctx) : null;
+  if (!on) return () => {};
+
+  const lastAt = new Map(); // sessionId → epoch ms of its last announced turn
+  let pending = null; // { count, sessionId, at } | null
+  let flushTimer = null;
+
+  const flush = () => {
+    flushTimer = null;
+    const batch = pending;
+    pending = null;
+    if (!batch || batch.count <= 0) return;
+    try {
+      sendControl('notify', { kind: 'done', count: batch.count, sessionId: batch.sessionId, at: Date.now() });
+      log('notify: turn done session=' + batch.sessionId + ' queued=' + batch.count);
+    } catch (err) {
+      log('notify handler failed: ' + (err?.message ?? err));
+    }
+  };
+
+  const handler = (session, event) => {
+    try {
+      if (!shouldNotifyTurn(event, session)) return;
+      const sessionId = String(session?.id ?? session?.header?.id ?? 'unknown');
+      const at = now();
+      const prev = lastAt.get(sessionId);
+      if (prev !== undefined && at - prev < NOTIFY_DEDUPE_MS) return;
+      lastAt.set(sessionId, at);
+      // A long-lived host sees one entry per session; prune the expired ones so
+      // a weeks-old id cannot pin memory forever.
+      if (lastAt.size > 256) {
+        for (const [id, stamp] of lastAt) {
+          if (at - stamp >= NOTIFY_DEDUPE_MS) lastAt.delete(id);
+        }
+      }
+      if (!pending) pending = { count: 0, sessionId, at };
+      pending.count += 1;
+      pending.sessionId = sessionId;
+      pending.at = at;
+      if (flushTimer === null) {
+        flushTimer = setTimer(flush, NOTIFY_FLUSH_MS);
+        if (flushTimer && typeof flushTimer.unref === 'function') flushTimer.unref();
+      }
+    } catch (err) {
+      // Never let a notification bug break the turn.
+      log('notify handler failed: ' + (err?.message ?? err));
+    }
+  };
+
+  let off = null;
+  try {
+    off = on('session/event', handler);
+  } catch (err) {
+    log('notify handler failed: ' + (err?.message ?? err));
+    return () => {};
+  }
+
+  return () => {
+    if (flushTimer !== null) clearTimer(flushTimer);
+    flushTimer = null;
+    pending = null;
+    lastAt.clear();
+    if (typeof off === 'function') {
+      try {
+        off();
+      } catch {
+        /* already disposed */
+      }
+    }
+  };
+}
+
 export function apply(ctx, config = {}) {
   const webApp = ctx.get('webApp');
   const connection = ctx.get('connection');
@@ -1747,6 +2001,14 @@ const PROTOCOL_VERSION = 1;
     if (updateKickTimer.unref) updateKickTimer.unref();
   }
 
+  // --- turn-done notifications (control.json action: "notify") ------------
+  // Registered after every other setup so a notification bug can never delay
+  // discovery/autostart. Unit tests set DSH_HUD_NO_NOTIFY=1, so this returns a
+  // no-op and their fake ctx never sees an `on` call.
+  const disposeNotify = installTurnNotify({ ctx, sendControl, log });
+  const disposeStatus = installStatusWatch({ ctx, sendControl, log });
+  const disposeForeground = installForegroundWatch({ sendControl, log, spawn });
+
   const timer = setInterval(() => {
     if (disposed) return;
     void writeDiscovery()
@@ -1763,6 +2025,9 @@ const PROTOCOL_VERSION = 1;
     if (updateTimer) clearInterval(updateTimer);
     if (updateKickTimer) clearTimeout(updateKickTimer);
     if (respawnTimer) clearTimeout(respawnTimer);
+    disposeNotify();
+    disposeStatus();
+    disposeForeground();
     clearStable();
     abort.abort();
     if (child) {

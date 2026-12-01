@@ -61,7 +61,16 @@
   }
   window.addEventListener('resize', scheduleReport);
 
-  function setMode(mode) {    body.classList.toggle('state-capsule', mode === 'capsule');
+  function setMode(mode) {
+    // P-20 (2026-12-01): every hud:state used to re-apply the mode classes and
+    // replay the expand animation, even when the mode had not changed. A turn
+    // start/finish (status ring, notify glow) therefore looked like the panel
+    // collapsing and popping open again. Only animate on a real mode change.
+    const targetClass = mode === 'panel' ? 'state-panel' : 'state-capsule';
+    if (body.classList.contains(targetClass) && body.classList.contains('state-capsule') === (mode === 'capsule') && body.classList.contains('state-panel') === (mode === 'panel')) {
+      return;
+    }
+    body.classList.toggle('state-capsule', mode === 'capsule');
     body.classList.toggle('state-panel', mode === 'panel');
     if (mode === 'panel') {
       // Measure BEFORE the expand animation applies its scale transform (t21 #3):
@@ -184,6 +193,9 @@
     window.addEventListener('mouseup', () => {
       if (!dragging) return;
       dragging = false;
+      // A click (not a drag) also acknowledges the unread dot. This is sent
+      // on its own channel: expanding the panel stays main's job.
+      if (!moved) hud.clearNotify();
       hud.dragEnd({ moved });
       scheduleSnapFade();
     });
@@ -353,6 +365,16 @@
   let paintedMode = null;
   hud.onState((state) => {
     if (panelCommand) panelCommand.classList.toggle('has-update', !!(state && state.pluginUpdate));
+    // P-16: red glow right after a turn finishes, then a plain red dot until
+    // the capsule is clicked.
+    const capsuleRoot = document.getElementById('capsule');
+    const capsuleDot = document.getElementById('capsule-dot');
+    const alertPhase = state && state.alert ? state.alert.phase : 'idle';
+    if (capsuleRoot) capsuleRoot.dataset.alert = alertPhase === 'glow' ? 'glow' : '';
+    if (capsuleDot) capsuleDot.hidden = alertPhase !== 'dot';
+    // 0.6.0: a thin blue ring while any DSH turn is running (red glow wins visually).
+    const running = !!(state && state.status && state.status.active > 0);
+    if (capsuleRoot) capsuleRoot.dataset.status = running ? 'running' : '';
     setMode(state.mode);
     body.classList.toggle('opaque', !!state.opaque);
     if (state.mode !== paintedMode) {

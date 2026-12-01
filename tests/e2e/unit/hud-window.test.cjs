@@ -21,6 +21,9 @@ const {
   writeDiscovery,
 } = require('./helpers/mock-electron.cjs');
 
+// P-19 spawns PowerShell to read the foreground window; keep the suite side-effect free.
+process.env.DSH_HUD_NO_FOCUS_WATCH = '1';
+
 installElectronMock();
 
 function tempDir(prefix) {
@@ -47,7 +50,13 @@ function setup(opts = {}) {
     fs.writeFileSync(path.join(userData, 'window-state.json'), JSON.stringify(opts.state), 'utf8');
   }
 
+  // P-19: notify-state.json lives under %LOCALAPPDATA%; isolate it per test so
+  // suites never read or write the real user's badge state.
+  const localAppData = path.join(dir, 'local');
+  fs.mkdirSync(localAppData, { recursive: true });
+
   setEnv({
+    LOCALAPPDATA: localAppData,
     DSH_HUD_USER_DATA: userData,
     DSH_HUD_DISCOVERY: discoveryFile,
     DSH_HUD_NO_ANIM: undefined,
@@ -905,4 +914,204 @@ test('P-15-2: a nudge reload waits for the in-flight navigation instead of abort
   await new Promise((resolve) => setTimeout(resolve, 500));
   assert.equal(wc.loaded.length, before + 1, 'reload fires once the view is idle');
   assert.match(wc.loaded.at(-1).url, /\?token=test-token/);
+});
+
+test('P-16: a finished turn lights the capsule, and a click clears it', () => {
+  const ctx = setup({ discovery: freshDiscovery() });
+  const { hud, win } = boot(ctx);
+
+  const ok = hud.setNotify({ kind: 'done', count: 1, sessionId: 's-1' });
+  assert.equal(ok, true, 'a completed turn is visualised');
+
+  let last = win.webContents.sent.filter((m) => m.channel === 'hud:state').pop();
+  assert.deepEqual(
+    last && last.payload && last.payload.alert,
+    { phase: 'glow', unread: 1 },
+    'state tells the renderer to play the red glow'
+  );
+
+  // Errors never light the capsule (user 2026-11-29).
+  assert.equal(hud.setNotify({ kind: 'error', sessionId: 's-1' }), false);
+  last = win.webContents.sent.filter((m) => m.channel === 'hud:state').pop();
+  assert.deepEqual(last.payload.alert, { phase: 'glow', unread: 1 }, 'error leaves the state untouched');
+
+  // The badge survives as a dot once the glow window has passed.
+  hud._notify = { ...hud._notify, glowUntil: Date.now() - 1 };
+  hud._emitState();
+  last = win.webContents.sent.filter((m) => m.channel === 'hud:state').pop();
+  assert.deepEqual(last.payload.alert, { phase: 'dot', unread: 1 });
+
+  // Clicking the capsule acknowledges it; expansion stays a separate path.
+  ctx.mock.ipcMain.emit('hud:notify-clear', {});
+  last = win.webContents.sent.filter((m) => m.channel === 'hud:state').pop();
+  assert.equal('alert' in last.payload, false, 'cleared state carries no alert field');
+  assert.equal(hud.mode, 'capsule', 'clearing never changes the window mode by itself');
+});
+
+test('P-19: a foreground message from DSH clears the badge', () => {
+  const ctx = setup({ discovery: freshDiscovery() });
+  const { hud, win } = boot(ctx);
+
+  process.env.DSH_HUD_NO_FOCUS_WATCH = '0';
+
+  hud.setNotify({ kind: 'done', count: 1, sessionId: 's-19' });
+  assert.equal(hud._notify.unread, 1);
+
+  hud.noteForeground({ app: 'chrome', at: Date.now() });
+  assert.equal(hud._notify.unread, 1, 'other apps never clear the badge');
+
+  hud.noteForeground({ app: 'dsh', at: Date.now() });
+  assert.equal(hud._notify.unread, 0, 'the plugin saw DSH in front');
+  const last = win.webContents.sent.filter((m) => m.channel === 'hud:state').pop();
+  assert.equal('alert' in last.payload, false, 'cleared state carries no alert field');
+  assert.equal(hud.mode, 'capsule', 'clearing never changes the window mode');
+});
+
+test('P-19: a completion while DSH is in front is recorded without glowing', () => {
+  const ctx = setup({ discovery: freshDiscovery() });
+  const { hud } = boot(ctx);
+
+  process.env.DSH_HUD_NO_FOCUS_WATCH = '0';
+
+  hud.noteForeground({ app: 'dsh', at: Date.now() });
+  const ok = hud.setNotify({ kind: 'done', count: 1, sessionId: 's-19c' });
+  assert.equal(ok, true, 'option B: the completion is still recorded');
+  assert.equal(hud._notify.unread, 1, 'the unread count goes up');
+  assert.equal(hud._notify.glowUntil, 0, 'but no glow is armed');
+});
+
+test('P-19: a stale foreground sample no longer suppresses the badge', () => {
+  const ctx = setup({ discovery: freshDiscovery() });
+  const { hud } = boot(ctx);
+
+  process.env.DSH_HUD_NO_FOCUS_WATCH = '0';
+
+  hud.noteForeground({ app: 'dsh', at: Date.now() });
+  hud._dshForegroundAt = Date.now() - 10_000;
+  const ok = hud.setNotify({ kind: 'done', count: 1, sessionId: 's-19d' });
+  assert.equal(ok, true, 'an old sample must not hide a new completion');
+  assert.equal(hud._notify.unread, 1);
+});
+
+test('P-16: a completion arriving while the panel is open is recorded as a dot', () => {
+  const ctx = setup({ discovery: freshDiscovery() });
+  const { hud, win } = boot(ctx);
+
+  hud.showPanel();
+  assert.equal(hud.mode, 'panel', 'the user is looking at the panel');
+
+  const ok = hud.setNotify({ kind: 'done', count: 1, sessionId: 's-panel' });
+  assert.equal(ok, true, 'option B: still recorded for when the panel is closed');
+
+  const last = win.webContents.sent.filter((m) => m.channel === 'hud:state').pop();
+  assert.deepEqual(last.payload.alert, { phase: 'dot', unread: 1 }, 'only the dot, never a glow');
+  assert.equal(hud._notify.unread, 1, 'persisted for later');
+});
+
+test('P-16: opening the panel clears a badge that is already up', () => {
+  const ctx = setup({ discovery: freshDiscovery() });
+  const { hud, win } = boot(ctx);
+
+  assert.equal(hud.setNotify({ kind: 'done', count: 2, sessionId: 's-open' }), true);
+  let last = win.webContents.sent.filter((m) => m.channel === 'hud:state').pop();
+  assert.deepEqual(last.payload.alert, { phase: 'glow', unread: 2 });
+
+  hud.showPanel();
+  assert.equal(hud.mode, 'panel');
+  last = win.webContents.sent.filter((m) => m.channel === 'hud:state').pop();
+  assert.equal('alert' in last.payload, false, 'expanding acknowledges the pending badge');
+  assert.equal(hud._notify.unread, 0);
+});
+
+test('0.6.1: running a macro pastes straight into the embedded composer', () => {
+  const ctx = setup({ discovery: freshDiscovery() });
+  const { hud } = boot(ctx);
+
+  hud.showPanel();
+  hud._openPalette();
+  ctx.mock.ipcMain.emit('hud:palette-exec', {}, { id: 'macro-review-diff' });
+
+  const wc = hud.web && hud.web.view && hud.web.view.webContents;
+  assert.ok(wc, 'the embedded view exists');
+  assert.equal(wc.pasted, 1, 'the macro text is pasted into the page, no Ctrl+V needed');
+  assert.equal(ctx.mock._clipboardText.length, 1, 'and the clipboard still carries it as a fallback');
+});
+
+test('0.6.0: copying a macro never steals focus from the DSH window', () => {
+  const ctx = setup({ discovery: freshDiscovery() });
+  const { hud, win } = boot(ctx);
+
+  hud.showPanel();
+  const focusesBefore = win.focusCalls;
+  hud._openPalette();
+  ctx.mock.ipcMain.emit('hud:palette-exec', {}, { id: 'macro-review-diff' });
+
+  assert.equal(ctx.mock._clipboardText.length, 1, 'the macro text lands on the clipboard');
+  assert.equal(hud.mode, 'panel', 'the panel stays open');
+  assert.equal(win.focusCalls, focusesBefore, 'running a macro must not re-raise / re-focus the panel');
+});
+
+test('0.6.1 rollback: a capsule click right after collapsing still expands', () => {
+  const ctx = setup({ discovery: freshDiscovery() });
+  const { hud } = boot(ctx);
+
+  hud.showPanel();
+  ctx.mock.ipcMain.emit('hud:collapse', {});
+  hud._finishCollapse();
+  assert.equal(hud.mode, 'capsule');
+
+  // 用户 2026-12-01：撤回时间窗拦截后，收起后立刻再点必须立刻展开。
+  ctx.mock.ipcMain.emit('hud:drag-end', {}, { moved: false });
+  assert.equal(hud.mode, 'panel', 'the click expands immediately');
+});
+
+test('0.6.1 rollback: a click right after a drag expands the capsule', () => {
+  const ctx = setup({ discovery: freshDiscovery() });
+  const { hud } = boot(ctx);
+
+  ctx.mock.screen.setCursorScreenPoint({ x: 200, y: 200 });
+  ctx.mock.ipcMain.emit('hud:drag-start', {}, { offsetX: 10, offsetY: 10 });
+  ctx.mock.screen.setCursorScreenPoint({ x: 320, y: 300 });
+  ctx.mock.ipcMain.emit('hud:drag-move', {});
+  ctx.mock.ipcMain.emit('hud:drag-end', {}, { moved: true });
+  assert.equal(hud.mode, 'capsule');
+
+  ctx.mock.ipcMain.emit('hud:drag-end', {}, { moved: false });
+  assert.equal(hud.mode, 'panel', 'a plain click after a drag expands');
+});
+
+test('0.6.0: the palette lists quick macros and copies the chosen text', () => {
+  const ctx = setup({ discovery: freshDiscovery() });
+  const { hud, win } = boot(ctx);
+
+  hud.showPanel();
+  hud._openPalette();
+  const openMsg = win.webContents.sent.filter((m) => m.channel === 'hud:palette-open').pop();
+  const items = (openMsg && openMsg.payload && openMsg.payload.items) || [];
+  const macroItems = items.filter((it) => String(it.id).startsWith('macro-'));
+  assert.ok(macroItems.length >= 5, 'built-in macros show up in the palette');
+  assert.match(macroItems[0].label, /^宏 · /, 'built-ins are labelled as 宏');
+
+  ctx.mock.ipcMain.emit('hud:palette-exec', {}, { id: 'macro-review-diff' });
+  assert.equal(ctx.mock._clipboardText.length, 1, 'one macro copy');
+  assert.match(ctx.mock._clipboardText[0], /审查当前分支/, 'the macro text lands on the clipboard');
+  assert.equal(hud._paletteOpen, false, 'running a macro closes the palette');
+  assert.equal(hud.mode, 'panel', 'and keeps the panel open so the user can paste');
+});
+
+test('0.6.0: a running agent lights the status ring; idle clears it', () => {
+  const ctx = setup({ discovery: freshDiscovery() });
+  const { hud, win } = boot(ctx);
+
+  hud.setStatus({ active: 2 });
+  let last = win.webContents.sent.filter((m) => m.channel === 'hud:state').pop();
+  assert.deepEqual(last && last.payload && last.payload.status, { active: 2 }, 'ring data reaches the renderer');
+
+  hud.setStatus({ active: 0 });
+  last = win.webContents.sent.filter((m) => m.channel === 'hud:state').pop();
+  assert.equal('status' in last.payload, false, 'idle drops the status field');
+
+  hud.setStatus({ active: 'nope' });
+  last = win.webContents.sent.filter((m) => m.channel === 'hud:state').pop();
+  assert.equal('status' in last.payload, false, 'malformed counts are ignored');
 });

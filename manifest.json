@@ -1,9 +1,9 @@
 {
-  "version": "0.5.12",
+  "version": "0.6.0",
   "notes": "",
   "appAsar": {
-    "url": "https://github.com/suianest/dsh-hud/releases/download/v0.5.12/app.asar",
-    "sha256": "d128cb35d464d6905ac7428317655f3946a5977ff6b774450ebe081b5f39bee9",
-    "size": 526653
+    "url": "https://github.com/suianest/dsh-hud/releases/download/v0.6.0/app.asar",
+    "sha256": "9660795558f26fa4439edb10f41791b0f29e8aec3c1c7cd0a55d1d7e6cf997d5",
+    "size": 551327
   }
 }
