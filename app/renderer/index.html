@@ -33,6 +33,25 @@
         <!-- Scrim lives inside the card: the card clips it to the same 22px
              radius, so no square dark corners outside the rounded window. -->
         <div class="palette-backdrop" id="palette-backdrop" hidden></div>
+      <!-- 0.7.0 R-9: macro manager (list + add/edit/delete, saves straight to macros.json) -->
+      <div class="macro-manager" id="macro-manager" hidden>
+        <div class="macro-head">
+          <span>宏管理</span>
+          <button class="macro-x" id="macro-close" type="button" title="关闭">×</button>
+        </div>
+        <div class="macro-body">
+          <ul class="macro-rows" id="macro-list"></ul>
+          <form class="macro-form" id="macro-form" autocomplete="off">
+            <input class="macro-input" id="macro-label" type="text" maxlength="40" placeholder="标签（必填，最多 40 字）" />
+            <textarea class="macro-text" id="macro-text" rows="6" maxlength="4000" placeholder="宏正文（必填，最多 4000 字）"></textarea>
+            <div class="macro-foot">
+              <button class="macro-btn" id="macro-delete" type="button" disabled>删除</button>
+              <button class="macro-btn primary" id="macro-new" type="button">新建</button>
+              <span class="macro-msg" id="macro-msg"></span>
+            </div>
+          </form>
+        </div>
+      </div>
         <div class="panel-header" id="panel-drag" title="拖动移动">
           <span class="panel-title">DSH 助手</span>
           <div class="panel-actions">
@@ -57,6 +76,7 @@
         <input class="palette-input" id="palette-input" type="text"
                placeholder="搜索命令…" autocomplete="off" spellcheck="false" />
         <ul class="palette-list" id="palette-list"></ul>
+        <div class="palette-balance" id="palette-balance" hidden></div>
         <div class="palette-foot"><span>↑↓ 选择</span><span>Enter 执行</span><span>Esc 关闭</span></div>
       </div>
     </div>

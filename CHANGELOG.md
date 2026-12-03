@@ -9,6 +9,31 @@
 - 插件（`plugin/package.json`）独立版本，改协议时双方 `protocolVersion` 必须对齐；
 - 每个版本的条目在发版前写好，正文直接复制进 GitHub Release。
 
+## [App 0.7.0] - 2026-12-03
+
+### Added
+
+- **宏管理界面（R-9）**：命令面板新增「管理宏…」，面板内可新增/编辑/删除自定义宏，
+  保存即生效（写入 `<userData>\macros.json`，通常是 `…\udd\macros.json`；旧的
+  `%LOCALAPPDATA%\dsh-hud\macros.json` 仍会被读取一次用于迁移），内置 6 条只读、id 自动生成。
+  按钮收敛为「新建」（空表单＝清空聚焦、有内容＝保存）+「删除」（仅选中自定义宏时可用）。
+- **面板余额（R-5）**：命令面板卡片下方显示 `¥ 12.34` 形式的余额；
+  数据源优先 `%LOCALAPPDATA%\dsh-hud\balance.json`（`{currency,total,fetchedAt}`），
+  其次环境变量 `DEEPSEEK_BALANCE`（支持 `12.34` / `¥12.34` / `USD 4.5`），60 秒缓存、读不到就不显示。
+
+### Fixed
+
+- **P-18 首次展开残影**：展开时总是先 `hide()` 窗口，等渲染层 `hud:painted` 再 `showInactive()`，
+  不再出现「胶囊先被放大到面板尺寸」的一帧。
+- **dispose 竞态**：`writeDiscovery()` 增加 `disposed` 守卫，插件卸载后 in-flight 写盘不会再复活 `discovery.json`。
+- **余额解析**：`readBalance({ env: { DEEPSEEK_BALANCE } })` 之前把对象当字符串，现按对象/字符串都支持；
+  `createBalanceCache` 初值 `null` 会被当作有效空缓存，改为 `undefined`。
+
+### Tests
+
+- 新增 `tests/e2e/unit/balance.test.cjs`、`macro-manager.test.cjs`；
+  `plugin.test.mjs` 的 dispose 用例改为 `waitFor` 等待文件删除。全量 **143/143**。
+
 ## [App 0.6.0] - 2026-11-30
 
 > 合并版：本轮三件功能一起发。应用侧（Electron）与插件侧同时到 **0.6.0**。

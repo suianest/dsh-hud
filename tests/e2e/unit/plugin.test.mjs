@@ -439,9 +439,8 @@ test('dispose: terminates child, unregisters command, removes discovery/control 
   assert.equal(spawn.handle.terminateCalls, 1);
   assert.equal(h.commands[0]._unregistered, true);
   assert.equal(spawn.spec.signal.aborted, true);
-  await sleep(80);
-  assert.equal(fs.existsSync(env.discovery), false, 'discovery.json must be removed');
-  assert.equal(fs.existsSync(env.control), false, 'control.json must be removed');
+  await waitFor(() => !fs.existsSync(env.discovery), { label: 'discovery removed' });
+  await waitFor(() => !fs.existsSync(env.control), { label: 'control removed' });
 
   // A refresh written after dispose would recreate the file; wait two intervals.
   await sleep(120);
@@ -683,8 +682,10 @@ async function withPackagedHud(fn, { cookie } = {}) {
     await fsp.writeFile(path.join(hudRoot, 'udd', 'autostart.json'), JSON.stringify(cookie, null, 2) + '\n', 'utf8');
   }
   const startupCmd = path.join(roaming, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'dsh-hud.cmd');
+  const startupVbs = path.join(roaming, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'dsh-hud.vbs');
+  const startupLnk = path.join(roaming, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'dsh-hud.lnk');
   try {
-    return await fn({ env, hudRoot, startupCmd });
+    return await fn({ env, hudRoot, startupCmd, startupVbs, startupLnk });
   } finally {
     delete process.env.DSH_HUD_ALLOW_TEMP_AUTOSTART;
     process.env.APPDATA = prevAppData;
@@ -703,15 +704,32 @@ async function withPackagedHud(fn, { cookie } = {}) {
 }
 
 test('P-07: first run on a packaged install installs the logon entry and remembers it', async () => {
-  await withPackagedHud(async ({ hudRoot, startupCmd }) => {
+  await withPackagedHud(async ({ hudRoot, startupCmd, startupVbs, startupLnk }) => {
     const h = makeContext();
     const dispose = plugin.apply(h.ctx, { refreshMs: 10_000 });
     try {
-      const body = await waitFor(async () => {
-        try { return await fsp.readFile(startupCmd, 'utf8'); } catch { return null; }
-      }, { label: 'Startup dsh-hud.cmd' });
-      assert.ok(body.includes('app\\DSH HUD.exe') || body.includes('app/DSH HUD.exe'), body);
-      assert.ok(body.includes('--user-data-dir='), body);
+      // Preferred: a .lnk shortcut (no console, no script host). Fallback: the
+      // .vbs wrapper when shortcut creation is unavailable.
+      const installed = await waitFor(async () => {
+        if (fs.existsSync(startupLnk)) return 'lnk';
+        if (fs.existsSync(startupVbs)) return 'vbs';
+        return null;
+      }, { label: 'Startup dsh-hud.lnk|vbs' });
+      if (installed === 'vbs') {
+        const body = await fsp.readFile(startupVbs, 'utf8');
+        assert.ok(body.includes('app\\DSH HUD.exe') || body.includes('app/DSH HUD.exe'), body);
+        assert.ok(body.includes('--user-data-dir='), body);
+        assert.ok(body.includes('sh.Run'), body);
+        assert.ok(body.includes(', 0, False'), body);
+      } else {
+        const link = await fsp.readFile(startupLnk);
+        assert.ok(link.length > 0, 'shortcut must not be empty');
+        const utf16 = link.toString('utf16le').toLowerCase();
+        assert.ok(utf16.includes('dsh hud.exe'), 'shortcut must target DSH HUD.exe');
+        assert.ok(utf16.includes('--no-sandbox'), 'shortcut must carry --no-sandbox');
+        await assert.rejects(fsp.access(startupVbs), { code: 'ENOENT' });
+      }
+      await assert.rejects(fsp.access(startupCmd), { code: 'ENOENT' });
 
       const cookie = await waitFor(async () => {
         try { return await readJson(path.join(hudRoot, 'udd', 'autostart.json')); } catch { return null; }
@@ -726,7 +744,7 @@ test('P-07: first run on a packaged install installs the logon entry and remembe
 });
 
 test('P-07: an explicit off is not overridden on later applies', async () => {
-  await withPackagedHud(async ({ hudRoot, startupCmd }) => {
+  await withPackagedHud(async ({ hudRoot, startupCmd, startupLnk }) => {
     const h = makeContext();
     const dispose = plugin.apply(h.ctx, { refreshMs: 10_000 });
     try {
@@ -735,6 +753,7 @@ test('P-07: an explicit off is not overridden on later applies', async () => {
       // the Startup file matters.
       await sleep(400);
       assert.equal(fs.existsSync(startupCmd), false, 'must not install while the cookie says off');
+      assert.equal(fs.existsSync(startupLnk), false, 'must not install a shortcut while the cookie says off');
 
       const cookie = await readJson(path.join(hudRoot, 'udd', 'autostart.json'));
       assert.equal(cookie.enabled, false);

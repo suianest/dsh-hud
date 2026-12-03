@@ -189,6 +189,10 @@ if (!gotLock) {
         status: (obj) => {
           if (hud && obj && obj.data) hud.setStatus(obj.data);
         },
+        // 0.7.0 R-5: authoritative balance pushed by the host plugin.
+        balance: (obj) => {
+          if (hud && obj && obj.data) hud.setBalance(obj.data);
+        },
       },
       { statePath: path.join(app.getPath('userData'), 'control-state.json') }
     );

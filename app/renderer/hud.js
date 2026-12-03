@@ -32,6 +32,17 @@
   const paletteInput = document.getElementById('palette-input');
   const paletteList = document.getElementById('palette-list');
   const paletteBackdrop = document.getElementById('palette-backdrop');
+  // 0.7.0 R-5 / R-9: balance line + macro manager overlay.
+  const paletteBalance = document.getElementById('palette-balance');
+  const macroManager = document.getElementById('macro-manager');
+  const macroList = document.getElementById('macro-list');
+  const macroForm = document.getElementById('macro-form');
+  const macroLabel = document.getElementById('macro-label');
+  const macroText = document.getElementById('macro-text');
+  const macroMsg = document.getElementById('macro-msg');
+  const macroClose = document.getElementById('macro-close');
+  const macroDelete = document.getElementById('macro-delete');
+  const macroNew = document.getElementById('macro-new');
   const capsuleIcon = document.getElementById('capsule-drag');
 
   function reportWebBounds() {
@@ -277,6 +288,130 @@
     hud.openMenu();
   });
 
+  // ---- 0.7.0 R-9: macro manager (list + add/edit/delete, no restart) ----
+  let macroBuiltin = [];
+  let macroUser = [];
+  let macroEditingId = '';
+  let macroEditingCustom = false;
+
+  function setMacroMsg(text) {
+    if (macroMsg) macroMsg.textContent = text || '';
+  }
+
+  function updateMacroButtons() {
+    // 删除 only makes sense for a macro the user owns.
+    if (macroDelete) macroDelete.disabled = !macroEditingCustom;
+  }
+
+  function fillMacroForm(macro, custom = false, { keepMsg = false } = {}) {
+    macroEditingId = macro ? macro.id : '';
+    macroEditingCustom = !!macro && !!custom;
+    if (macroLabel) macroLabel.value = macro ? macro.label : '';
+    if (macroText) macroText.value = macro ? macro.text : '';
+    if (!keepMsg) setMacroMsg('');
+    updateMacroButtons();
+  }
+
+  function macroRow(m, isBuiltin) {
+    const li = document.createElement('li');
+    li.className = 'macro-row';
+    const name = document.createElement('span');
+    name.className = 'name';
+    name.textContent = m.label || m.id;
+    const tag = document.createElement('span');
+    tag.className = 'tag';
+    tag.textContent = isBuiltin ? '内置' : '我的';
+    li.appendChild(name);
+    li.appendChild(tag);
+    li.addEventListener('click', () => fillMacroForm(isBuiltin ? null : m, !isBuiltin));
+    return li;
+  }
+
+  function renderMacroRows() {
+    if (!macroList) return;
+    macroList.textContent = '';
+    macroBuiltin.forEach((m) => macroList.appendChild(macroRow(m, true)));
+    macroUser.forEach((m) => macroList.appendChild(macroRow(m, false)));
+    if (!macroBuiltin.length && !macroUser.length) {
+      const li = document.createElement('li');
+      li.className = 'macro-row';
+      li.textContent = '还没有自定义宏';
+      macroList.appendChild(li);
+    }
+  }
+
+  function openMacroManager(payload) {
+    const alreadyOpen = !!macroManager && !macroManager.hidden;
+    const builtins = payload && (payload.builtins || payload.builtin);
+    const users = payload && (payload.users || payload.user);
+    macroBuiltin = Array.isArray(builtins) ? builtins : [];
+    macroUser = Array.isArray(users) ? users : [];
+    // Re-sending data after a save must not wipe the form the user is editing.
+    if (!alreadyOpen) fillMacroForm(null);
+    else updateMacroButtons();
+    renderMacroRows();
+    if (palette) palette.hidden = true;
+    if (paletteBackdrop) paletteBackdrop.hidden = true;
+    if (macroManager) macroManager.hidden = false;
+    if (macroLabel) macroLabel.focus();
+  }
+
+  function closeMacroManager() {
+    if (macroManager) macroManager.hidden = true;
+    fillMacroForm(null);
+    setMacroMsg('');
+  }
+
+  // 新建 is the single create/save entry: empty form clears and focuses, a
+  // filled form saves (updating the selected custom macro when one is open).
+  function saveMacroFromForm() {
+    const label = macroLabel ? macroLabel.value.trim() : '';
+    const text = macroText ? macroText.value : '';
+    if (!label) { setMacroMsg('标签不能为空'); if (macroLabel) macroLabel.focus(); return; }
+    if (!text.trim()) { setMacroMsg('正文不能为空'); if (macroText) macroText.focus(); return; }
+    setMacroMsg('保存中…');
+    hud.macroSave({ id: macroEditingCustom ? macroEditingId : '', label, text });
+  }
+
+  function onMacroNewClick() {
+    const label = macroLabel ? macroLabel.value.trim() : '';
+    const text = macroText ? macroText.value.trim() : '';
+    if (!label && !text) {
+      fillMacroForm(null);
+      if (macroLabel) macroLabel.focus();
+      return;
+    }
+    saveMacroFromForm();
+  }
+
+  if (macroForm) {
+    macroForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      saveMacroFromForm();
+    });
+  }
+  if (macroClose) macroClose.addEventListener('click', () => hud.macroHide());
+  if (macroNew) macroNew.addEventListener('click', onMacroNewClick);
+  if (macroDelete) {
+    macroDelete.addEventListener('click', () => {
+      if (!macroEditingCustom || !macroEditingId) return;
+      hud.macroDelete(macroEditingId);
+      fillMacroForm(null);
+      setMacroMsg('已删除');
+    });
+  }
+  hud.onMacroData((payload) => openMacroManager(payload));
+  hud.onMacroClose(() => closeMacroManager());
+  hud.onMacroSaved((payload) => {
+    if (!payload) return;
+    if (payload.ok) {
+      fillMacroForm(null);
+      setMacroMsg(payload.deleted ? '已删除' : (payload.updated ? '已更新' : '已保存'));
+    } else {
+      setMacroMsg(payload.message || '保存失败');
+    }
+  });
+
   let paletteAll = [];       // 全部条目 [{id,label}]
   let paletteRendered = [];  // 当前过滤后 [{id,label}]
   let paletteSelected = 0;
@@ -365,6 +500,12 @@
   let paintedMode = null;
   hud.onState((state) => {
     if (panelCommand) panelCommand.classList.toggle('has-update', !!(state && state.pluginUpdate));
+    // 0.7.0 R-5: account balance under the palette card (hidden without data).
+    if (paletteBalance) {
+      const balanceText = state && state.balance && state.balance.text ? state.balance.text : '';
+      paletteBalance.textContent = balanceText;
+      paletteBalance.hidden = !balanceText;
+    }
     // P-16: red glow right after a turn finishes, then a plain red dot until
     // the capsule is clicked.
     const capsuleRoot = document.getElementById('capsule');

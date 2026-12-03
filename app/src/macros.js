@@ -113,9 +113,53 @@ function matchMacros(query, macros) {
   });
 }
 
+/** Validate one edit-form payload. Returns { ok, macro } or { ok:false, error }. */
+function validateMacro(input, builtinIds) {
+  const label = typeof (input && input.label) === 'string' ? input.label.trim() : '';
+  const text = typeof (input && input.text) === 'string' ? input.text : '';
+  if (!label) return { ok: false, error: '标签不能为空' };
+  if (label.length > 40) return { ok: false, error: '标签最多 40 个字' };
+  if (!text.trim()) return { ok: false, error: '正文不能为空' };
+  if (text.length > 4000) return { ok: false, error: '正文最多 4000 个字' };
+
+  const rawId = typeof (input && input.id) === 'string' ? input.id.trim() : '';
+  if (rawId && builtinIds && builtinIds.has(rawId)) {
+    return { ok: false, error: '内置宏不能修改' };
+  }
+  const id = rawId || `user-${Date.now().toString(36)}`;
+  return {
+    ok: true,
+    macro: {
+      id,
+      label,
+      text,
+      hint: typeof (input && input.hint) === 'string' ? input.hint.trim() : '',
+      builtin: false,
+    },
+  };
+}
+
+/** Writes the user macros list as { macros: [...] }; creates the folder. */
+function writeUserMacros(file, list) {
+  if (!file) throw new Error('macros file path unavailable');
+  const dir = path.dirname(file);
+  fs.mkdirSync(dir, { recursive: true });
+  const macros = (Array.isArray(list) ? list : [])
+    .map((m) => (m ? { id: m.id, label: m.label, text: m.text, hint: m.hint || '' } : null))
+    .filter(Boolean);
+  const tmp = `${file}.tmp`;
+  fs.writeFileSync(tmp, `${JSON.stringify({ macros }, null, 2)}\n`, 'utf8');
+  fs.renameSync(tmp, file);
+  return macros;
+}
+
 module.exports = {
   BUILTIN,
   loadMacros,
   macroFilePath,
   matchMacros,
+  normalize,
+  readUserMacros,
+  validateMacro,
+  writeUserMacros,
 };

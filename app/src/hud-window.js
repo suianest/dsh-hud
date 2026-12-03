@@ -29,6 +29,7 @@ const { execFileSync, spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const macros = require('./macros'); // 0.6.0 quick macros for the palette
+const balance = require('./balance'); // 0.7.0 R-5 account balance under the palette
 
 const {
   PANEL,
@@ -104,8 +105,11 @@ class HudWindow {
     this._notifyFile = notify.stateFilePath(); // P-16 unread/glow state
     this._notify = notify.loadNotifyFile(this._notifyFile);
     this._notifyTimer = null; // re-emits once the 15s glow expires
-    this._macros = macros.loadMacros(macros.macroFilePath()); // 0.6.0 quick macros
+    this._macros = macros.loadMacros(this._macroLoadFile()); // 0.6.0 quick macros
     this._status = { active: 0 }; // 0.6.0 running-turn indicator (status ring)
+    this._balance = null; // 0.7.0 R-5 formatted text (null = unknown)
+    this._balanceCache = balance.createBalanceCache(); // 60s ttl
+    this._macroManagerOpen = false; // 0.7.0 R-9 overlay state
   }
 
   // True when transparent mode is active. DSH_HUD_OPAQUE=1 forces the opaque
@@ -259,11 +263,16 @@ class HudWindow {
     // frame (left-top whale residue, user 2026-12-01).
     // 用户 2026-12-01：展开时只压透明度（不 hide 窗口），手感更好，
     // 也保留了「渲染层画好再显示」的防残影效果。
-    if (expanding) this._holdReveal();
+    // P-18: always hide during the expand so a stale capsule frame can never
+    // be composited into the bigger window (user 2026-12-03 repeated reports).
+    if (expanding) this._holdReveal(true);
     // P-18: emit the panel state before resizing. On the first expand after an
     // update the renderer may not have switched layouts yet; resizing first
     // paints the capsule icon scaled up to the whole window for one frame.
-    if (expanding) this._emitState();
+    if (expanding) {
+      this._refreshBalance(false);
+      this._emitState();
+    }
     this._applyBounds(pos, this._panelSize());
     this.win.show();
     // 焦点策略(展开)：聚焦窗口；renderer 收到 state=panel 后上报 #web-host
@@ -1366,7 +1375,6 @@ class HudWindow {
     if (!data || data.app !== 'dsh') return;
     this._dshForegroundAt = Date.now();
     if (this._notify.unread > 0) {
-      this._log('notify cleared by dsh-focus');
       this.clearNotify('dsh-focus');
     }
   }
@@ -1429,6 +1437,161 @@ class HudWindow {
     // while DSH is in front can be judged immediately (P-19).
   }
 
+  // --- 0.7.0 R-5: account balance shown under the command palette ----------
+  // Sources (first hit wins): %LOCALAPPDATA%\dsh-hud\balance.json, then the
+  // DEEPSEEK_BALANCE env var. The host plugin may also push an authoritative
+  // value through control.json ("balance"), which overrides both.
+  _refreshBalance(force) {
+    let next = null;
+    try {
+      next = balance.readBalance({ cache: this._balanceCache, force: !!force });
+    } catch (err) {
+      this._log('balance read failed: ' + (err && err.message));
+    }
+    const text = next
+      ? next.hint || balance.formatMoney(next.currency, next.total)
+      : null;
+    if (text === this._balance) return;
+    this._balance = text;
+    this._log('balance: ' + (text || 'unavailable'));
+    this._emitState();
+  }
+
+  setBalance(data) {
+    const total = data ? Number(data.total) : NaN;
+    if (!Number.isFinite(total)) return false;
+    const currency = data.currency || 'CNY';
+    const text = balance.formatMoney(currency, total);
+    if (text === this._balance) return false;
+    this._balance = text;
+    this._log('balance updated: ' + text);
+    this._emitState();
+    return true;
+  }
+
+  // --- 0.7.0 R-9: macro manager overlay ------------------------------------
+  _macroPayload() {
+    return {
+      builtins: macros.BUILTIN.map((m) => ({ id: m.id, label: m.label, hint: m.hint || '' })),
+      users: (this._macros || [])
+        .filter((m) => !m.builtin)
+        .map((m) => ({ id: m.id, label: m.label, text: m.text, hint: m.hint || '' })),
+    };
+  }
+
+  _sendMacroSaved(payload) {
+    if (!this.win || this.win.isDestroyed()) return;
+    try {
+      this.win.webContents.send('hud:macro-saved', payload);
+    } catch { /* window went away */ }
+  }
+
+  _sendMacroData() {
+    if (!this.win || this.win.isDestroyed()) return;
+    try {
+      this.win.webContents.send('hud:macro-data', this._macroPayload());
+    } catch { /* window went away */ }
+  }
+
+  _openMacroManager() {
+    if (this.mode !== 'panel' || this._macroManagerOpen) return;
+    this._macroManagerOpen = true;
+    this._log('macro manager open request');
+    // The embedded DSH view is a native layer on top of the shell DOM.
+    if (this.web) this.web.detach();
+    this._sendMacroData();
+  }
+
+  _closeMacroManager() {
+    if (!this._macroManagerOpen) return;
+    this._macroManagerOpen = false;
+    this._log('macro manager closed');
+    if (this.win && !this.win.isDestroyed()) {
+      try { this.win.webContents.send('hud:macro-close'); } catch { /* gone */ }
+    }
+    if (this.web) {
+      this.web.attach();
+      this.web.focus();
+    }
+  }
+
+  // Macros live in userData so the Low-integrity HUD process can write them
+  // (%LOCALAPPDATA%\dsh-hud is created by the Medium-integrity plugin and is
+  // not writable from this process). A legacy file there is still read once.
+  _macroFile() {
+    if (process.env.DSH_HUD_MACROS) return process.env.DSH_HUD_MACROS;
+    return path.join(app.getPath('userData'), 'macros.json');
+  }
+
+  _macroLoadFile() {
+    const file = this._macroFile();
+    try {
+      if (!fs.existsSync(file)) {
+        const legacy = macros.macroFilePath();
+        if (legacy && fs.existsSync(legacy)) return legacy;
+      }
+    } catch (err) { /* fall back to the userData path */ }
+    return file;
+  }
+
+  _reloadMacros() {
+    this._macros = macros.loadMacros(this._macroLoadFile());
+    this._log('macros reloaded: ' + this._macros.length);
+  }
+
+  _saveMacro(payload) {
+    const builtinIds = new Set(macros.BUILTIN.map((m) => m.id));
+    const check = macros.validateMacro(payload, builtinIds);
+    if (!check.ok) {
+      this._log('macro save rejected: ' + check.error);
+      this._sendMacroSaved({ ok: false, message: check.error });
+      this._sendMacroData();
+      return;
+    }
+    const users = (this._macros || [])
+      .filter((m) => !m.builtin)
+      .map(({ id, label, text, hint }) => ({ id, label, text, hint }));
+    const idx = users.findIndex((m) => m.id === check.macro.id);
+    if (idx >= 0) users[idx] = check.macro;
+    else users.push(check.macro);
+    try {
+      macros.writeUserMacros(this._macroFile(), users)
+    } catch (err) {
+      this._log('macro write failed: ' + (err && err.message));
+      this._sendMacroSaved({ ok: false, message: '写入失败: ' + (err && err.message) });
+      this._sendMacroData();
+      return;
+    }
+    this._reloadMacros();
+    this._log('macro saved: ' + check.macro.id + (idx >= 0 ? ' (updated)' : ' (new)'));
+    this._sendMacroData();
+    this._sendMacroSaved({ ok: true, updated: idx >= 0, id: check.macro.id });
+  }
+
+  _deleteMacro(payload) {
+    const id = payload && payload.id;
+    if (!id) return;
+    if (macros.BUILTIN.some((m) => m.id === id)) {
+      this._log('macro delete rejected: builtin ' + id);
+      this._sendMacroData();
+      return;
+    }
+    const users = (this._macros || [])
+      .filter((m) => !m.builtin && m.id !== id)
+      .map(({ id: mid, label, text, hint }) => ({ id: mid, label, text, hint }));
+    try {
+      macros.writeUserMacros(this._macroFile(), users)
+    } catch (err) {
+      this._log('macro write failed: ' + (err && err.message));
+      this._sendMacroSaved({ ok: false, message: '写入失败: ' + (err && err.message) });
+      return;
+    }
+    this._reloadMacros();
+    this._log('macro deleted: ' + id);
+    this._sendMacroSaved({ ok: true, deleted: true, id });
+    this._sendMacroData();
+  }
+
   _emitState() {
     if (this.win && !this.win.isDestroyed()) {
       const payload = { mode: this.mode, opaque: !this.isTransparent() };
@@ -1440,6 +1603,8 @@ class HudWindow {
       if (alertPhase !== 'idle') payload.alert = { phase: alertPhase, unread: this._notify.unread };
       // 0.6.0: only present while turns are running, same shape-preserving rule.
       if (this._status.active > 0) payload.status = { active: this._status.active };
+      // 0.7.0 R-5: only present when a balance is known (shape-stable).
+      if (this._balance) payload.balance = { text: this._balance };
       this.win.webContents.send('hud:state', payload);
     }
   }
@@ -1677,6 +1842,15 @@ class HudWindow {
     ipcMain.on('hud:palette-open-request', this._onPaletteOpenRequest);
     this._onNotifyClear = () => this.clearNotify();
     ipcMain.on('hud:notify-clear', this._onNotifyClear);
+    // 0.7.0 R-9: macro manager overlay IPC.
+    this._onMacroSave = (_e, payload) => this._saveMacro(payload);
+    this._onMacroDelete = (_e, payload) => this._deleteMacro(payload);
+    this._onMacroClose = () => this._closeMacroManager();
+    this._onMacroRefresh = () => this._sendMacroData();
+    ipcMain.on('hud:macro-save', this._onMacroSave);
+    ipcMain.on('hud:macro-delete', this._onMacroDelete);
+    ipcMain.on('hud:macro-hide', this._onMacroClose);
+    ipcMain.on('hud:macro-refresh', this._onMacroRefresh);
   }
 
   // Re-apply the last reported #web-host rect (called after a drag so any
@@ -1707,6 +1881,8 @@ class HudWindow {
       { id: 'open-dsh-panel', label: '打开 DSH 浮窗', run: () => this.showPanel() },
       { id: 'token-topup', label: 'Token 补充', run: () => this._openTokenWindow() },
       { id: 'check-update', label: '检查更新', run: () => this._checkUpdate().catch(() => {}) },
+      // 0.7.0 R-9: open the macro manager overlay (list/add/edit/delete).
+      { id: 'macro-manage', label: '宏 · 管理…', run: () => this._openMacroManager() },
       // 测试项：只验证「仓库改动 → 构建 → 运行中的面板」这条通路，不做任何事。
     ];
     if (this._pluginUpdate) {
@@ -1859,6 +2035,10 @@ class HudWindow {
       ['hud:palette-exec', this._onPaletteExec],
       ['hud:palette-close', this._onPaletteClose],
       ['hud:palette-open-request', this._onPaletteOpenRequest],
+      ['hud:macro-save', this._onMacroSave],
+      ['hud:macro-delete', this._onMacroDelete],
+      ['hud:macro-hide', this._onMacroClose],
+      ['hud:macro-refresh', this._onMacroRefresh],
     ];
     for (const [channel, fn] of ipcPairs) {
       if (fn) ipcMain.removeListener(channel, fn);

@@ -69,4 +69,19 @@ contextBridge.exposeInMainWorld('hud', {
   // the expand action so the two behaviours stay independent.
   clearNotify: () => ipcRenderer.send('hud:notify-clear'),
   paletteClose: () => ipcRenderer.send('hud:palette-close'),
+
+  // 0.7.0 R-9: macro manager overlay.
+  macroSave: (macro) => ipcRenderer.send('hud:macro-save', macro),
+  macroDelete: (id) => ipcRenderer.send('hud:macro-delete', { id }),
+  macroHide: () => ipcRenderer.send('hud:macro-hide'),
+  macroRefresh: () => ipcRenderer.send('hud:macro-refresh'),
+  onMacroSaved: (callback) => {
+    ipcRenderer.on('hud:macro-saved', (_event, payload) => callback(payload));
+  },
+  onMacroData: (callback) => {
+    ipcRenderer.on('hud:macro-data', (_event, payload) => callback(payload));
+  },
+  onMacroClose: (callback) => {
+    ipcRenderer.on('hud:macro-close', () => callback());
+  },
 });

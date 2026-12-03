@@ -431,6 +431,11 @@ export function requestVerdict(req, handledIds, now = Date.now(), ttlMs = 120_00
 // handler swallows every error and DSH_HUD_NO_NOTIFY=1 registers nothing at all.
 export const NOTIFY_DEDUPE_MS = 60_000;
 export const NOTIFY_FLUSH_MS = 5_000;
+const STATUS_HEARTBEAT_MS = 60_000;
+const BALANCE_REFRESH_MS = 60_000;
+const BALANCE_TIMEOUT_MS = 10_000;
+const BALANCE_API_URL = 'https://api.deepseek.com/user/balance';
+const BALANCE_HINT_TEXT = '余额未配置（config.json 填 apiKey 或设置 DEEPSEEK_API_KEY）';
 
 /**
  * Pure gate for one Host `session/event` payload: announce only a normally
@@ -510,6 +515,7 @@ export function installForegroundWatch(opts) {
       log('foreground watch unavailable: ' + (err && err.message));
       return;
     }
+    log('foreground watcher started pid=' + (child && child.pid));
     hits = 0;
     let buffered = '';
     if (child.stdout) {
@@ -524,7 +530,10 @@ export function installForegroundWatch(opts) {
         }
       });
     }
-    const gone = () => { if (child) child = null; };
+    const gone = (code) => {
+      if (child) log('foreground watcher exited code=' + (code === undefined ? '?' : code));
+      if (child) child = null;
+    };
     child.on('error', gone);
     child.on('close', gone);
     watchdog = setInterval(() => {
@@ -579,14 +588,107 @@ export function installStatusWatch(opts) {
     }
   };
   const disposeEvent = ctx.on('agent/status', handler);
+  // A HUD that (re)starts mid-turn would otherwise miss the transition and stay
+  // dark until the next agent/status event. Re-announce the current state once a
+  // minute while something is running, and once right away on apply.
+  const heartbeat = setInterval(() => {
+    if (disposed || active.size === 0) return;
+    try {
+      sendControl('status', { active: active.size, at: Date.now() });
+    } catch (err) {
+      log('status heartbeat failed: ' + (err && err.message));
+    }
+  }, STATUS_HEARTBEAT_MS);
+  if (typeof heartbeat.unref === 'function') heartbeat.unref();
+  // Stay quiet on an idle apply: an unsolicited active=0 would look like a
+  // state change (and the "malformed payloads" test counts sends).
+  if (active.size > 0) schedule();
   return () => {
     disposed = true;
+    clearInterval(heartbeat);
     if (timer) {
       clearTimeout(timer);
       timer = null;
     }
     active.clear();
     if (typeof disposeEvent === 'function') disposeEvent();
+  };
+}
+
+// R-5: keep %LOCALAPPDATA%/dsh-hud/balance.json fresh so the HUD can show the
+// account balance under the command palette. The key never leaves this process:
+// DEEPSEEK_API_KEY env wins, config.json `apiKey` is the fallback, and a missing
+// key writes a one-line hint instead of an empty card.
+export function installBalanceWatch({
+  log = () => {},
+  sendControl = null,
+  env = process.env,
+  fetchImpl = fetch,
+  setTimer = setTimeout,
+  clearTimer = clearTimeout,
+} = {}) {
+  if (env && env.DSH_HUD_NO_BALANCE === '1') return () => {};
+  let disposed = false;
+  let timer = null;
+  const keyOf = () => {
+    const fromEnv = env && env.DEEPSEEK_API_KEY;
+    if (fromEnv && String(fromEnv).trim()) return String(fromEnv).trim();
+    try {
+      const cfg = JSON.parse(readFileSync(localConfigPath(), 'utf8'));
+      if (cfg && typeof cfg.apiKey === 'string' && cfg.apiKey.trim()) return cfg.apiKey.trim();
+    } catch {
+      /* no config.json */
+    }
+    return '';
+  };
+  const write = (payload) => {
+    try {
+      mkdirSync(path.dirname(balanceFile()), { recursive: true });
+      writeFileSync(balanceFile(), JSON.stringify(payload, null, 2) + '\n', 'utf8');
+    } catch (err) {
+      log('balance write failed: ' + (err && err.message));
+    }
+  };
+  const tick = async () => {
+    timer = null;
+    if (disposed) return;
+    const key = keyOf();
+    if (!key) {
+      write({ text: BALANCE_HINT_TEXT, unconfigured: true, fetchedAt: new Date().toISOString() });
+      return;
+    }
+    try {
+      const res = await fetchImpl(BALANCE_API_URL, {
+        headers: { Authorization: 'Bearer ' + key, Accept: 'application/json' },
+        signal: AbortSignal.timeout(BALANCE_TIMEOUT_MS),
+      });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const body = await res.json();
+      const info = Array.isArray(body && body.balance_infos) ? body.balance_infos[0] : null;
+      const amount = info && (info.total_balance ?? info.balance);
+      if (amount === undefined || amount === null || amount === '') throw new Error('no balance_infos');
+      const currency = String((info && info.currency) || 'CNY').toUpperCase();
+      const total = Number(amount);
+      const fetchedAt = new Date().toISOString();
+      write({ currency, total, fetchedAt });
+      if (Number.isFinite(total) && typeof sendControl === 'function') {
+        sendControl('balance', { total, currency });
+      }
+      log('balance updated: ' + currency + ' ' + amount);
+    } catch (err) {
+      log('balance fetch failed: ' + (err && err.message));
+    }
+  };
+  const schedule = () => {
+    if (disposed) return;
+    timer = setTimer(() => void tick(), BALANCE_REFRESH_MS);
+    if (timer && typeof timer.unref === 'function') timer.unref();
+  };
+  void tick().then(schedule);
+  return () => {
+    disposed = true;
+    if (timer) clearTimer(timer);
+    timer = null;
   };
 }
 
@@ -865,6 +967,9 @@ export function apply(ctx, config = {}) {
     path.join(path.dirname(dFile), `discovery.json.${process.pid}.${++tmpSeq}.tmp`);
 
   const writeDiscovery = async () => {
+    // A dispose that lands while this write is in flight must not resurrect
+    // discovery.json after the disposer removed it (flaky dispose test).
+    if (disposed) return null;
     const d = resolveDiscovery();
     await mkdir(path.dirname(dFile), { recursive: true });
     const tmp = discoveryTmpName();
@@ -888,6 +993,10 @@ export function apply(ctx, config = {}) {
       'utf8',
     );
     await renameWithRetry(tmp, dFile);
+    if (disposed) {
+      await rm(dFile, { force: true }).catch(() => {});
+      return null;
+    }
     return d;
   };
 
@@ -1562,6 +1671,33 @@ const PROTOCOL_VERSION = 1;
       'Startup',
       'dsh-hud.cmd',
     );
+  // The login entry used to be a .cmd file, which flashes a console window on
+  // every boot. A .vbs wrapper runs the same command with window style 0, so
+  // nothing appears on screen (2026-12-03).
+  const startupVbsFile = () =>
+    path.join(
+      process.env.APPDATA || '',
+      'Microsoft',
+      'Windows',
+      'Start Menu',
+      'Programs',
+      'Startup',
+      'dsh-hud.vbs',
+    );
+  // Preferred login entry on packaged builds: a plain .lnk shortcut. It is a
+  // GUI shortcut, so Windows never opens a console window and no script host
+  // (wscript/cmd) is involved (2026-12-03). The .vbs/.cmd versions are kept
+  // only as fallbacks for dev builds or when shortcut creation fails.
+  const startupLnkFile = () =>
+    path.join(
+      process.env.APPDATA || '',
+      'Microsoft',
+      'Windows',
+      'Start Menu',
+      'Programs',
+      'Startup',
+      'dsh-hud.lnk',
+    );
   // The packaged build cannot start from a plain double-click on this machine
   // (Chromium's sandbox pipe creation is denied), so the logon entry has to
   // carry the same flags the desktop shortcut uses. Prefer the packaged exe;
@@ -1576,18 +1712,19 @@ const PROTOCOL_VERSION = 1;
     const packaged = packagedLauncher();
     if (packaged) {
       return [
-        '@echo off',
-        'rem DSH HUD autostart (packaged build; delete this file to disable).',
-        'start "" "' + packaged.exe + '" --no-sandbox --user-data-dir="' + packaged.udd + '"',
+        "' DSH HUD autostart (packaged build; delete this file to disable).",
+        "' Runs the app without a console window (window style 0).",
+        'Set sh = CreateObject("WScript.Shell")',
+        'sh.Run """' + packaged.exe + '"" --no-sandbox --user-data-dir=""' +
+          packaged.udd + '""", 0, False',
         '',
       ].join('\r\n');
     }
     return [
-      '@echo off',
-      'rem DSH HUD autostart (dev build; delete this file to disable).',
-      'set "ELECTRON_RUN_AS_NODE="',
-      'start "" "' + cfg.electronPath + '" --no-sandbox --user-data-dir="' +
-        hudUserDataDir() + '" "' + cfg.appDir + '"',
+      "' DSH HUD autostart (dev build; delete this file to disable).",
+      'Set sh = CreateObject("WScript.Shell")',
+      'sh.Run """' + cfg.electronPath + '"" --no-sandbox --user-data-dir=""' +
+        hudUserDataDir() + '"" ""' + cfg.appDir + '""", 0, False',
       '',
     ].join('\r\n');
   };
@@ -1599,22 +1736,83 @@ const PROTOCOL_VERSION = 1;
     return String(p || '').toLowerCase().startsWith(t);
   };
   async function applyAutostart(enabled) {
-    const file = startupCmdFile();
-    if (enabled) {
-      const target = packagedLauncher();
-      const exe = target ? target.exe : cfg.electronPath;
-      if (isTempPath(exe) && process.env.DSH_HUD_ALLOW_TEMP_AUTOSTART !== '1') {
-        log('autostart skipped: launcher lives in a temp folder', exe);
-        return file;
-      }
-      await mkdir(path.dirname(file), { recursive: true });
-      await writeFile(file, autostartScript(), 'ascii');
-    } else {
-      await rm(file, { force: true });
+    const lnk = startupLnkFile();
+    const vbs = startupVbsFile();
+    const legacy = startupCmdFile();
+    // The login entry is a .vbs wrapper: wscript is a GUI host, so it starts
+    // the app with window style 0 and never opens a console (the old .cmd did,
+    // 2026-12-03). The .lnk variant is only used once shortcut creation is
+    // available at apply time; it is not required here.
+    if (!enabled) {
+      await rm(lnk, { force: true });
+      await rm(vbs, { force: true });
+      await rm(legacy, { force: true });
+      log('autostart removed:', vbs);
+      return vbs;
     }
-    log('autostart ' + (enabled ? 'installed' : 'removed') + ':', file);
-    return file;
+    const packaged = packagedLauncher();
+    const exe = packaged ? packaged.exe : cfg.electronPath;
+    if (isTempPath(exe) && process.env.DSH_HUD_ALLOW_TEMP_AUTOSTART !== '1') {
+      log('autostart skipped: launcher lives in a temp folder', exe);
+      return vbs;
+    }
+    // Packaged builds prefer a plain .lnk: Windows treats it as an application
+    // shortcut, so no console and no script host are involved (2026-12-03).
+    // Creation runs at most once - an existing shortcut is reused as-is, which
+    // keeps the COM/PowerShell hop out of the normal startup path.
+    if (packaged && process.env.DSH_HUD_AUTOSTART_LNK !== '0') {
+      const made = await ensureStartupShortcut(packaged);
+      if (made) {
+        await rm(vbs, { force: true });
+        await rm(legacy, { force: true });
+        log('autostart installed:', made);
+        return made;
+      }
+    }
+    await mkdir(path.dirname(vbs), { recursive: true });
+    await writeFile(vbs, autostartScript(), 'ascii');
+    await rm(lnk, { force: true });
+    await rm(legacy, { force: true });
+    log('autostart installed:', vbs);
+    return vbs;
   }
+  let startupLnkInstalled = null;
+  // Writes Startup\dsh-hud.lnk through WScript.Shell (Medium host). A missing
+  // shortcut is the only thing that triggers the hop; after that we just verify
+  // the file exists. Failure returns null so the caller can fall back to .vbs.
+  async function ensureStartupShortcut(packaged) {
+    // Tests run with this guard and must not spawn PowerShell or touch the real
+    // Startup folder; they cover the .vbs fallback instead.
+    if (process.env.DSH_HUD_NO_STARTMENU === '1') return null;
+    const lnk = startupLnkFile();
+    if (existsSync(lnk)) {
+      startupLnkInstalled = lnk;
+      return lnk;
+    }
+    await mkdir(path.dirname(lnk), { recursive: true });
+    const args = '--no-sandbox --user-data-dir="' + packaged.udd + '"';
+    const ps = [
+      "$ErrorActionPreference = 'Stop';",
+      '$ws = New-Object -ComObject WScript.Shell;',
+      "$lnk = $ws.CreateShortcut('" + psQuote(lnk) + "');",
+      "$lnk.TargetPath = '" + psQuote(packaged.exe) + "';",
+      "$lnk.Arguments = '" + psQuote(args) + "';",
+      "$lnk.WorkingDirectory = '" + psQuote(path.dirname(packaged.exe)) + "';",
+      "$lnk.IconLocation = '" + psQuote(packaged.exe + ',0') + "';",
+      "$lnk.Description = 'DSH HUD';",
+      '$lnk.Save();',
+      "if (Test-Path -LiteralPath '" + psQuote(lnk) + "') { 'ok' } else { 'missing' }",
+    ].join(' ');
+    const { code, out } = await runPowerShell(ps);
+    if (code === 0 && /(^|\s)ok\s*$/.test(out) && existsSync(lnk)) {
+      startupLnkInstalled = lnk;
+      log('autostart shortcut installed:', lnk);
+      return lnk;
+    }
+    log('autostart shortcut failed, falling back to .vbs:', out || 'exit ' + code);
+    return null;
+  }
+
   const readAutostartCookie = (file) => {
     try {
       const j = JSON.parse(readFileSync(file, 'utf8'));
@@ -2008,6 +2206,7 @@ const PROTOCOL_VERSION = 1;
   const disposeNotify = installTurnNotify({ ctx, sendControl, log });
   const disposeStatus = installStatusWatch({ ctx, sendControl, log });
   const disposeForeground = installForegroundWatch({ sendControl, log, spawn });
+  const disposeBalance = installBalanceWatch({ log, sendControl });
 
   const timer = setInterval(() => {
     if (disposed) return;
@@ -2018,6 +2217,7 @@ const PROTOCOL_VERSION = 1;
 
   // --- dispose -------------------------------------------------------------
   return () => {
+    log('dispose: plugin unloaded pid=' + process.pid);
     disposed = true;
     APPLIED_KEYS.delete(applyKey);
     clearInterval(timer);
@@ -2028,6 +2228,7 @@ const PROTOCOL_VERSION = 1;
     disposeNotify();
     disposeStatus();
     disposeForeground();
+    disposeBalance();
     clearStable();
     abort.abort();
     if (child) {
