@@ -188,6 +188,10 @@ class MockBrowserWindow extends EventEmitter {
     this.alwaysOnTop = { flag, level };
   }
 
+  moveTop() {
+    this.moveTopCalls = (this.moveTopCalls || 0) + 1;
+  }
+
   setSkipTaskbar(v) {
     this.skipTaskbar = v;
   }

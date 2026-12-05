@@ -9,6 +9,28 @@
 - 插件（`plugin/package.json`）独立版本，改协议时双方 `protocolVersion` 必须对齐；
 - 每个版本的条目在发版前写好，正文直接复制进 GitHub Release。
 
+## [App 0.8.0] - 2026-12-05
+
+### Added
+
+- **等待审批琥珀光带**：任何智能体（含其他工作区）因工具审批或提问被阻塞时，鲸鱼轮廓整圈变琥珀色并常亮，直到你点「允许一次 / 拒绝」或回答问题。两路信号合并：`session/event`（同会话即时）+ 每 2 秒扫描本地会话事件日志（覆盖其他 agent / 工作区），按审批 id 去重。
+- **运行状态蓝色彗星弧 + 3 秒淡出**：一轮任务结束后光带继续跑 3 秒再淡出，不再瞬间熄灭；审批（琥珀）与完成（红）优先级始终高于运行（蓝）。
+- **状态心跳 15 秒**：插件每 15 秒重播当前 `agent/status`，HUD 重启后最多 15 秒恢复光带（`DSH_HUD_STATUS_HEARTBEAT_MS` 可调）。
+- **余额实时查询**：点「余额」立即请求 `api.deepseek.com/user/balance`，密钥顺序 `DEEPSEEK_API_KEY` → `config.json` → DSH 凭据库；显示总额与赠送/充值明细（R-5 增强）。
+- **中文使用引导 PDF**：`docs/dsh-hud-guide.pdf`（10 页，含初心/真实场景、四种状态、命令面板与宏、余额与更新、审批机制、操作速查、安全隐私、FAQ）。
+
+### Fixed
+
+- **宏管理落盘 EPERM**：宏文件改存 `<userData>\macros.json`（Low 完整性进程可写），旧文件读取一次迁移；宏列表与按钮状态同步修复。
+- **余额不显示**：`_emitState()` 之前把字符串塞进 `balance` 对象位；改为 `{ text }`。
+- **审批事件收不到**：`approval/asked` 实际走会话事件流，改为在 `session/event` 中识别，并补 `approval/request`、`user-questions/request` 两个 waterfall 源。
+- **P-22 连接 401 死循环**：token 未就绪时拒绝写 `discovery.json`，改为 2/4/8/15/30 秒退避重试（`DSH_HUD_ALLOW_ANON_DISCOVERY=1` 仅排障）。
+- **快照扫描作用域错误**：`approval snapshot failed: snapshotState is not defined` 每 2 秒刷屏，已把轮询块移回 `installApprovalWatch`，并补一条真正启动轮询的用例。
+
+### Tests
+
+- 全量 **173/173** 通过（含审批快照、waterfall、状态形状兼容、余额、宏管理、连接重试）。
+
 ## [App 0.7.0] - 2026-12-03
 
 ### Added

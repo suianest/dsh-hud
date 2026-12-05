@@ -42,12 +42,14 @@
  *     { "type": "reload" | "show" | "hide" | "toggle", "seq": N }
  */
 import { mkdir, writeFile, rename, rm, readdir, readFile, stat } from 'node:fs/promises';
-import { appendFileSync, createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync } from 'node:fs';
+import { appendFileSync, createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { spawn, spawnSync } from 'node:child_process';
 import os from 'node:os';
+import zlib from 'node:zlib';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -431,7 +433,7 @@ export function requestVerdict(req, handledIds, now = Date.now(), ttlMs = 120_00
 // handler swallows every error and DSH_HUD_NO_NOTIFY=1 registers nothing at all.
 export const NOTIFY_DEDUPE_MS = 60_000;
 export const NOTIFY_FLUSH_MS = 5_000;
-const STATUS_HEARTBEAT_MS = 60_000;
+const STATUS_HEARTBEAT_MS = Number(process.env.DSH_HUD_STATUS_HEARTBEAT_MS || 15_000) || 15_000;
 const BALANCE_REFRESH_MS = 60_000;
 const BALANCE_TIMEOUT_MS = 10_000;
 const BALANCE_API_URL = 'https://api.deepseek.com/user/balance';
@@ -451,6 +453,11 @@ export function shouldNotifyTurn(event, session) {
   return session?.header?.origin !== 'subagent';
 }
 
+/**
+ * Pure gate for one Host `session/event` payload: flag a turn that is blocked
+ * waiting for a human (approval / question). DSH reports this portably as
+ * `turn/end` with `reason.kind === 'blocked'`.
+ */
 /**
  * Register the `session/event` listener that converts finished turns into
  * `control.json` notifications. Lives outside apply() so the handler, the 60 s
@@ -547,6 +554,7 @@ export function installForegroundWatch(opts) {
 
   start();
   log('foreground watch started');
+
   return () => {
     disposed = true;
     if (watchdog) { clearInterval(watchdog); watchdog = null; }
@@ -576,18 +584,46 @@ export function installStatusWatch(opts) {
     timer = setTimeout(flush, 250);
     if (typeof timer.unref === 'function') timer.unref();
   };
+  const agentIdOf = (payload) => {
+    if (!payload || typeof payload !== 'object') return '';
+    const raw = payload.agent ?? payload.agentId ?? payload.id;
+    if (!raw) return '';
+    if (typeof raw === 'string') return raw;
+    return String(raw.id ?? raw.agentId ?? '');
+  };
+  const statusOf = (payload) => {
+    if (!payload || typeof payload !== 'object') return '';
+    const raw = payload.status ?? payload.state;
+    if (!raw) return '';
+    if (typeof raw === 'string') return raw;
+    return String(raw.status ?? raw.kind ?? raw.phase ?? '');
+  };
   const handler = (payload) => {
     try {
-      const id = payload && payload.agent && payload.agent.id;
-      if (!id) return;
-      if (payload.status === 'running') active.add(String(id));
-      else active.delete(String(id));
+      const id = agentIdOf(payload);
+      if (!id) {
+        if (process.env.DSH_HUD_STATUS_DEBUG === '1') {
+          log('status payload ignored: ' + JSON.stringify(payload));
+        }
+        return;
+      }
+      const status = statusOf(payload);
+      if (process.env.DSH_HUD_STATUS_DEBUG === '1') {
+        log('status payload: agent=' + id + ' status=' + (status || '?'));
+      }
+      const running = /^(running|active|working|busy)$/i.test(status);
+      if (running) active.add(id);
+      else active.delete(id);
       schedule();
     } catch (err) {
       log('status handler failed: ' + (err && err.message));
     }
   };
   const disposeEvent = ctx.on('agent/status', handler);
+  const rootCtx = ctx.root && typeof ctx.root !== 'object' ? null : ctx.root;
+  const disposeRootEvent = rootCtx && rootCtx !== ctx && typeof rootCtx.on === 'function'
+    ? rootCtx.on('agent/status', handler)
+    : null;
   // A HUD that (re)starts mid-turn would otherwise miss the transition and stay
   // dark until the next agent/status event. Re-announce the current state once a
   // minute while something is running, and once right away on apply.
@@ -612,7 +648,375 @@ export function installStatusWatch(opts) {
     }
     active.clear();
     if (typeof disposeEvent === 'function') disposeEvent();
+    if (typeof disposeRootEvent === 'function') disposeRootEvent();
   };
+}
+
+const ASK_TOOL_NAMES = new Set(['ask_user_question']);
+
+const SnapshotZstdMagic = Buffer.from('28b52ffd', 'hex');
+
+// Plan B for cross-agent approvals: cordis `session/event` never leaves the
+// scope of the session it was emitted on, so a plugin mounted under the primary
+// agent cannot see approvals raised in other workspaces. The host still writes
+// every session to disk (zstd-framed JSONL), so we tail the recent sessions and
+// fold their approval records into the same pending signal.
+export function snapshotSessionRoots(env = process.env) {
+  const roots = [];
+  const push = (dir) => {
+    if (!dir) return;
+    const sessions = path.join(dir, 'sessions');
+    try {
+      if (fs.existsSync(sessions)) roots.push(sessions);
+    } catch {
+      /* ignore */
+    }
+  };
+  push(env.DSH_HOME);
+  try {
+    push(path.join(os.homedir(), '.dsh'));
+  } catch {
+    /* ignore */
+  }
+  return roots;
+}
+
+function frameOffsets(buf) {
+  const at = [];
+  let i = 0;
+  while ((i = buf.indexOf(SnapshotZstdMagic, i)) !== -1) {
+    at.push(i);
+    i += SnapshotZstdMagic.length;
+  }
+  return at;
+}
+
+function applySnapshotEvents(open, lines) {
+  for (const line of lines) {
+    if (!line) continue;
+    let event;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const type = event && event.type;
+    const data = (event && event.data) || {};
+    if (type === 'approval/asked') {
+      open.add(String(data.id || 'unknown'));
+    } else if (type === 'approval/decided') {
+      open.delete(String(data.id || 'unknown'));
+    } else if (type === 'turn/start' || type === 'turn/end') {
+      open.clear();
+    }
+  }
+}
+
+// Returns the set of approval ids that are still waiting, aggregated over the
+// recent sessions. `state` keeps a per-file read offset so each poll only pays
+// for the bytes appended since the previous poll.
+export function scanSessionApprovals({ roots = [], state = new Map(), now = Date.now(), windowMs = 30 * 60 * 1000, tailBytes = 512 * 1024, jumpBytes = 2 * 1024 * 1024, budgetBytes = 4 * 1024 * 1024, log = () => {} } = {}) {
+  let budgetLeft = budgetBytes;
+  const open = new Set();
+  for (const root of roots) {
+    let workspaces = [];
+    try {
+      workspaces = fs.readdirSync(root, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const ws of workspaces) {
+      if (!ws.isDirectory()) continue;
+      const wsDir = path.join(root, ws.name);
+      let sessions = [];
+      try {
+        sessions = fs.readdirSync(wsDir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const dir of sessions) {
+        if (!dir.isDirectory()) continue;
+        const file = path.join(wsDir, dir.name, 'session.v4.jsonl.zstd');
+        let stat;
+        try {
+          stat = fs.statSync(file);
+        } catch {
+          continue;
+        }
+        if (process.env.DSH_HUD_SNAP_DEBUG === '1') log('snap seen ' + dir.name + ' size=' + stat.size + ' age=' + (now - stat.mtimeMs));
+        if (now - stat.mtimeMs > windowMs) continue;
+        // Size never disqualifies a session: a pending approval always sits
+        // close to EOF, so we only ever read the tail and then follow appends.
+        // A session that grows faster than `jumpBytes` per poll jumps to the
+        // tail instead of burning the whole budget on old frames.
+        const known = state.get(file) || { offset: 0, open: new Set(), scanned: false, mtimeMs: 0 };
+        const firstSight = !known.scanned;
+        const changed = firstSight || known.mtimeMs !== stat.mtimeMs || known.offset !== stat.size;
+        if (changed) {
+          if (firstSight || known.offset > stat.size) known.offset = Math.max(0, stat.size - tailBytes);
+          if (stat.size - known.offset > jumpBytes) {
+            known.offset = Math.max(0, stat.size - tailBytes);
+          }
+          if (known.offset < stat.size) {
+            const readLen = stat.size - known.offset;
+            // Defer this file to the next poll instead of truncating a frame.
+            if (readLen > budgetLeft) continue;
+            budgetLeft -= readLen;
+            try {
+              const buf = Buffer.alloc(readLen);
+              const fd = fs.openSync(file, 'r');
+              try {
+                fs.readSync(fd, buf, 0, buf.length, known.offset);
+              } finally {
+                fs.closeSync(fd);
+              }
+              known.offset = stat.size;
+              known.mtimeMs = stat.mtimeMs;
+              known.scanned = true;
+              const at = frameOffsets(buf);
+              for (let k = 0; k < at.length; k += 1) {
+                const start = at[k];
+                const end = k + 1 < at.length ? at[k + 1] : buf.length;
+                const frame = buf.subarray(start, end);
+                if (frame.length <= SnapshotZstdMagic.length) continue;
+                let text;
+                try {
+                  text = zlib.zstdDecompressSync(frame).toString('utf8');
+                } catch {
+                  continue;
+                }
+                if (process.env.DSH_HUD_SNAP_DEBUG === '1') log('snap frame ' + frame.length + ' chars=' + text.length);
+              applySnapshotEvents(known.open, text.split('\n'));
+              }
+            } catch (err) {
+              log('session snapshot read failed: ' + (err && err.message));
+            }
+          } else {
+            known.mtimeMs = stat.mtimeMs;
+            known.scanned = true;
+          }
+        }
+        state.set(file, known);
+        for (const id of known.open) open.add(id);
+      }
+    }
+  }
+  return open;
+}
+
+export function installApprovalWatch({ ctx, sendControl, log = () => {} } = {}) {
+  if (!ctx || typeof ctx.on !== 'function') return () => {};
+  if (process.env.DSH_HUD_NO_APPROVAL === '1') return () => {};
+  // Two different "a human must answer" sources exist in DSH:
+  //   1. approval/asked + approval/decided  — tool-call permission prompts
+  //   2. session/event tool/call(name=ask_user_question) + tool/result — the
+  //      agent's question tool
+  // Both keep the turn alive, so both light the amber band.
+  // Tokens, not just counters: an approval can surface twice (waterfall
+  // `approval/request` + durable `approval/asked`), and each surface clears on
+  // a different field (callId vs id). Tokens let us dedupe without losing the
+  // "still waiting" state.
+  const approvals = new Set();
+  const questions = new Set();
+  const requestTokens = new Set();
+  const callIdOfApproval = new Map();
+  let disposed = false;
+  const countOpen = () => {
+    const union = new Set(approvals);
+    for (const id of snapshotOpen) union.add(id);
+    return union.size + questions.size + requestTokens.size;
+  };
+  const snapshotOpen = new Set();
+  const snapshotState = new Map();
+  let snapshotTimer = null;
+  const publish = (why) => {
+    if (disposed) return;
+    const count = countOpen();
+    try {
+      sendControl('pending', { active: count > 0, count, at: Date.now() });
+      log('approval: open=' + count + (why ? ' (' + why + ')' : ''));
+    } catch (err) {
+      log('approval write failed: ' + (err && err.message));
+    }
+  };
+
+  // Disk backstop for approvals that never reach this context (cross-agent
+  // session events do not bubble). Polls the tail of every recent session.
+  const pollSnapshots = () => {
+    if (disposed) return;
+    try {
+      const next = scanSessionApprovals({ roots: snapshotSessionRoots(), state: snapshotState, log });
+      const same = next.size === snapshotOpen.size && [...next].every((id) => snapshotOpen.has(id));
+      if (same) return;
+      snapshotOpen.clear();
+      for (const id of next) snapshotOpen.add(id);
+      if (next.size > 0) log('approval snapshot: waiting=' + next.size);
+      publish('snapshot');
+    } catch (err) {
+      log('approval snapshot failed: ' + (err && err.message));
+    }
+  };
+  if (process.env.DSH_HUD_NO_APPROVAL_SNAPSHOT !== '1') {
+    const snapMs = Number(process.env.DSH_HUD_SNAP_INTERVAL_MS || 2000) || 2000;
+    snapshotTimer = setInterval(pollSnapshots, snapMs);
+    if (typeof snapshotTimer.unref === 'function') snapshotTimer.unref();
+  }
+  // Kept as a cheap safety net: a future DSH may surface approvals as
+  // top-level events. Dedupe by id makes double delivery harmless.
+  const onAsked = (req) => {
+    const id = String(req && req.id ? req.id : 'unknown');
+    if (approvals.has(id)) return;
+    approvals.add(id);
+    log('approval asked: ' + (req && req.toolName ? req.toolName : '-'));
+    publish('asked');
+  };
+  const onDecided = (req) => {
+    if (approvals.delete(String(req && req.id ? req.id : 'unknown'))) publish('decided');
+  };
+  const offAsked = ctx.on('approval/asked', onAsked);
+  const offDecided = ctx.on('approval/decided', onDecided);
+
+  // Waterfall sources: these run *before* the durable session record exists,
+  // and only fire in the host that owns the agent. Must always call next() or
+  // the approval/question never resolves. Counting here keeps the amber band
+  // correct when the session feed is not delivered to this plugin context.
+  const onApprovalRequest = (request, next) => {
+    try {
+      if (!disposed && request) {
+        const key = 'c:' + String(request.callId || request.id || 'unknown');
+        if (!requestTokens.has(key)) {
+          requestTokens.add(key);
+          log('approval requested: ' + (request.toolName || '-'));
+          publish('request');
+        }
+      }
+    } catch (err) {
+      log('approval request handler failed: ' + (err && err.message));
+    }
+    if (typeof next === 'function') next();
+  };
+  const offApprovalRequest = ctx.on('approval/request', onApprovalRequest);
+
+  const onQuestionRequest = (request, next) => {
+    try {
+      if (!disposed) log('question requested (waterfall)');
+    } catch {
+      /* logging only */
+    }
+    if (typeof next === 'function') next();
+  };
+  const offQuestionRequest = ctx.on('user-questions/request', onQuestionRequest);
+  const onSessionEvent = (_session, event) => {
+    if (!event) return;
+    const data = event.data || {};
+    // DSH appends approvals to the session feed (session.append('approval/asked'))
+    // instead of emitting a top-level cordis event, so this is the only place
+    // they show up. Other workspaces' sessions arrive here too.
+    if (event.type === 'approval/asked') {
+      const id = String(data.id || 'unknown');
+      if (approvals.has(id)) return;
+      approvals.add(id);
+      if (data.callId) {
+        const callId = String(data.callId);
+        callIdOfApproval.set(id, callId);
+        // The durable record supersedes the waterfall token for this call.
+        requestTokens.delete('c:' + callId);
+      }
+      log('approval asked: ' + (data.toolName || '-'));
+      publish('asked');
+      return;
+    }
+    if (event.type === 'approval/decided') {
+      const id = String(data.id || 'unknown');
+      const callId = callIdOfApproval.get(id);
+      callIdOfApproval.delete(id);
+      const hadId = approvals.delete(id);
+      const hadCall = callId !== undefined ? requestTokens.delete('c:' + callId) : false;
+      if (hadId || hadCall) publish('decided');
+      return;
+    }
+    if (event.type === 'tool/call') {
+      const name = String(data.name || '');
+      if (ASK_TOOL_NAMES.has(name)) {
+        questions.add(String(data.callId || 'unknown'));
+        log('question asked: ' + name);
+        publish('question');
+      }
+      return;
+    }
+    if (event.type === 'tool/result') {
+      const message = data.message || {};
+      const id = String(message.callId || message.toolCallId || data.callId || 'unknown');
+      if (ASK_TOOL_NAMES.has(String(message.name || '')) || questions.has(id)) {
+        if (questions.delete(id)) publish('answered');
+      }
+      return;
+    }
+    if (
+      (event.type === 'turn/start' || event.type === 'turn/end') &&
+      (approvals.size || questions.size || requestTokens.size)
+    ) {
+      approvals.clear();
+      questions.clear();
+      requestTokens.clear();
+      callIdOfApproval.clear();
+      publish('turn ' + (event.type === 'turn/start' ? 'start' : 'end'));
+    }
+  };
+  // Session events are emitted on each session's own context. A plugin mounted
+  // under the *primary* agent only sees that agent's events (verified
+  // 2026-12-04: approvals from another workspace never arrived). Listen on the
+  // root context as well so every agent's session feed reaches us.
+  const offSession = ctx.on('session/event', onSessionEvent);
+  const root = ctx.root && typeof ctx.root.on === 'function' ? ctx.root : ctx;
+  const offSessionRoot = root === ctx ? null : root.on('session/event', onSessionEvent);
+  return () => {
+    disposed = true;
+    if (snapshotTimer) { clearInterval(snapshotTimer); snapshotTimer = null; }
+    snapshotOpen.clear();
+    snapshotState.clear();
+    approvals.clear();
+    questions.clear();
+    requestTokens.clear();
+    callIdOfApproval.clear();
+    for (const off of [offAsked, offDecided, offApprovalRequest, offQuestionRequest, offSession, offSessionRoot]) {
+      if (typeof off !== 'function') continue;
+      off();
+    }
+  };
+}
+
+function balanceFile() {
+  return path.join(hudDir(), 'balance.json');
+}
+
+function localConfigPath() {
+  return path.join(hudDir(), 'config.json');
+}
+
+// 0.8.0: advertised capabilities. The HUD refuses to send an IPC action that
+// the *running* plugin does not implement — otherwise an older plugin reads
+// `balance` as a desktop-focus request and pops the DSH window (user 2026-12-04).
+function pluginCapsFile() {
+  return path.join(hudDir(), 'plugin-caps.json');
+}
+
+export function pluginCapsPayload(now = Date.now()) {
+  return {
+    version: '0.8.0',
+    capabilities: ['balance', 'pending', 'status', 'notify', 'foreground'],
+    updatedAt: new Date(now).toISOString(),
+  };
+}
+
+export function writePluginCaps(now = Date.now()) {
+  try {
+    mkdirSync(hudDir(), { recursive: true });
+    writeFileSync(pluginCapsFile(), JSON.stringify(pluginCapsPayload(now), null, 2) + '\n', 'utf8');
+    return pluginCapsFile();
+  } catch {
+    return '';
+  }
 }
 
 // R-5: keep %LOCALAPPDATA%/dsh-hud/balance.json fresh so the HUD can show the
@@ -620,6 +1024,7 @@ export function installStatusWatch(opts) {
 // DEEPSEEK_API_KEY env wins, config.json `apiKey` is the fallback, and a missing
 // key writes a one-line hint instead of an empty card.
 export function installBalanceWatch({
+  ctx = null,
   log = () => {},
   sendControl = null,
   env = process.env,
@@ -627,10 +1032,15 @@ export function installBalanceWatch({
   setTimer = setTimeout,
   clearTimer = clearTimeout,
 } = {}) {
-  if (env && env.DSH_HUD_NO_BALANCE === '1') return () => {};
+  if (env && env.DSH_HUD_NO_BALANCE === '1') {
+    return { dispose: () => {}, refresh: async () => ({ ok: false, out: 'balance disabled' }) };
+  }
   let disposed = false;
   let timer = null;
-  const keyOf = () => {
+
+  // Key resolution, same order as the pet plugin: process env → our config.json
+  // → the DSH credential store (the key the chat route already uses).
+  const keyOf = async () => {
     const fromEnv = env && env.DEEPSEEK_API_KEY;
     if (fromEnv && String(fromEnv).trim()) return String(fromEnv).trim();
     try {
@@ -639,8 +1049,18 @@ export function installBalanceWatch({
     } catch {
       /* no config.json */
     }
+    try {
+      const credentials = ctx && typeof ctx.get === 'function' ? ctx.get('credentials', false) : null;
+      if (credentials && typeof credentials.resolve === 'function') {
+        const resolved = await credentials.resolve('DEEPSEEK_API_KEY');
+        if (resolved && typeof resolved.value === 'string' && resolved.value.trim()) return resolved.value.trim();
+      }
+    } catch {
+      /* credential store optional */
+    }
     return '';
   };
+
   const write = (payload) => {
     try {
       mkdirSync(path.dirname(balanceFile()), { recursive: true });
@@ -649,13 +1069,14 @@ export function installBalanceWatch({
       log('balance write failed: ' + (err && err.message));
     }
   };
+
   const tick = async () => {
     timer = null;
-    if (disposed) return;
-    const key = keyOf();
+    if (disposed) return { ok: false, out: 'disposed' };
+    const key = await keyOf();
     if (!key) {
       write({ text: BALANCE_HINT_TEXT, unconfigured: true, fetchedAt: new Date().toISOString() });
-      return;
+      return { ok: false, out: BALANCE_HINT_TEXT };
     }
     try {
       const res = await fetchImpl(BALANCE_API_URL, {
@@ -664,31 +1085,47 @@ export function installBalanceWatch({
       });
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const body = await res.json();
-      const info = Array.isArray(body && body.balance_infos) ? body.balance_infos[0] : null;
+      const infos = Array.isArray(body && body.balance_infos) ? body.balance_infos : [];
+      if (infos.length === 0) throw new Error('no balance_infos');
+      // CNY first (the account is billed in CNY), otherwise whatever comes back.
+      const info = infos.find((it) => String(it && it.currency).toUpperCase() === 'CNY') || infos[0];
       const amount = info && (info.total_balance ?? info.balance);
-      if (amount === undefined || amount === null || amount === '') throw new Error('no balance_infos');
+      if (amount === undefined || amount === null || amount === '') throw new Error('no total_balance');
       const currency = String((info && info.currency) || 'CNY').toUpperCase();
       const total = Number(amount);
+      if (!Number.isFinite(total)) throw new Error('bad total_balance');
+      const granted = info && info.granted_balance !== undefined ? String(info.granted_balance) : '';
+      const topped = info && info.topped_up_balance !== undefined ? String(info.topped_up_balance) : '';
       const fetchedAt = new Date().toISOString();
-      write({ currency, total, fetchedAt });
-      if (Number.isFinite(total) && typeof sendControl === 'function') {
-        sendControl('balance', { total, currency });
+      write({ currency, total, granted, topped, fetchedAt });
+      if (typeof sendControl === 'function') {
+        sendControl('balance', { total, currency, granted, topped });
       }
-      log('balance updated: ' + currency + ' ' + amount);
+      log('balance updated: ' + currency + ' ' + total + (granted ? ' granted=' + granted : '') + (topped ? ' topped=' + topped : ''));
+      return { ok: true, out: currency + ' ' + total.toFixed(2) };
     } catch (err) {
       log('balance fetch failed: ' + (err && err.message));
+      return { ok: false, out: 'balance fetch failed: ' + (err && err.message) };
     }
   };
+
   const schedule = () => {
     if (disposed) return;
-    timer = setTimer(() => void tick(), BALANCE_REFRESH_MS);
+    timer = setTimer(() => void tick().then(schedule), BALANCE_REFRESH_MS);
     if (timer && typeof timer.unref === 'function') timer.unref();
   };
+
   void tick().then(schedule);
-  return () => {
-    disposed = true;
-    if (timer) clearTimer(timer);
-    timer = null;
+
+  return {
+    refresh: () => tick(),
+    dispose() {
+      disposed = true;
+      if (timer) {
+        clearTimer(timer);
+        timer = null;
+      }
+    },
   };
 }
 
@@ -909,6 +1346,7 @@ export function apply(ctx, config = {}) {
   // running" → skip.
   const preExistingDiscovery = readJsonFileSync(dFile);
 
+  let discoveryRetryTimer = null;
   const hudLikelyRunning = () => {
     const d = preExistingDiscovery;
     if (!d) return false;
@@ -949,6 +1387,13 @@ export function apply(ctx, config = {}) {
       (serverSvc && typeof serverSvc.getOrigin === 'function' ? portOf(serverSvc.getOrigin()) : null);
     const portNum = rawPort == null || rawPort === '' ? null : Number(rawPort);
     const port = Number.isFinite(portNum) ? portNum : null;
+
+    // A URL without a token means `connection` was not ready yet. Writing it
+    // would make the HUD load an unauthenticated page and spin on HTTP 401
+    // (2026-12-04: discovery.url had no ?token=, HUD retried every 400 ms).
+    if (!/[?&]token=/.test(url) && process.env.DSH_HUD_ALLOW_ANON_DISCOVERY !== '1') {
+      throw new Error('connection token not ready');
+    }
 
     return {
       pid: process.pid,
@@ -1090,6 +1535,18 @@ export function apply(ctx, config = {}) {
   };
 
   // --- control notifications ----------------------------------------------
+  // The HUD polls control.json and reads whatever is on disk when it wakes up.
+  // Two renames that land inside one poll window collapse into the last write,
+  // so back-to-back actions (pending + status on the same turn end) used to
+  // lose the first one. Space the writes out so each gets its own window.
+  const CONTROL_GAP_MS = 160;
+  let lastControlWriteAt = 0;
+  const waitControlGap = async () => {
+    const elapsed = Date.now() - lastControlWriteAt;
+    if (lastControlWriteAt > 0 && elapsed < CONTROL_GAP_MS) {
+      await new Promise((resolve) => setTimeout(resolve, CONTROL_GAP_MS - elapsed));
+    }
+  };
   const sendControl = (action, data) => {
     // The seq must be monotonic ACROSS plugin reloads: the HUD persists its
     // lastSeq and drops anything <= it, so restarting at 1 after a DSH restart
@@ -1106,9 +1563,11 @@ export function apply(ctx, config = {}) {
 
     controlChain = controlChain.then(async () => {
       try {
+        await waitControlGap();
         await mkdir(path.dirname(cFile), { recursive: true });
         await writeFile(tmp, JSON.stringify(payload, null, 2), 'utf8');
         await renameWithRetry(tmp, cFile);
+        lastControlWriteAt = Date.now();
       } catch (err) {
         log('control.json write failed:', err?.message ?? err);
       }
@@ -1513,6 +1972,26 @@ export function apply(ctx, config = {}) {
       notifyReloadIfChanged(d);
     } catch (err) {
       log('discovery write failed:', err?.message ?? err);
+      // Early-boot race: `webApp`/`connection` mount late, so retry with a
+      // widening delay instead of leaving the HUD with a stale/absent file.
+      const delays = [2000, 4000, 8000, 15000, 30000];
+      const retry = (i) => {
+        if (disposed || i >= delays.length) return;
+        discoveryRetryTimer = setTimeout(async () => {
+          discoveryRetryTimer = null;
+          if (disposed) return;
+          try {
+            const d = await writeDiscovery();
+            log('discovery written port=' + d.port + ' origin=' + d.origin + ' (retry)');
+            notifyReloadIfChanged(d);
+          } catch (e2) {
+            log('discovery retry failed:', e2?.message ?? e2);
+            retry(i + 1);
+          }
+        }, delays[i]);
+        if (discoveryRetryTimer.unref) discoveryRetryTimer.unref();
+      };
+      retry(0);
     }
 
     // npm installs carry the plugin only; fetch the app once when it is absent.
@@ -1714,9 +2193,24 @@ const PROTOCOL_VERSION = 1;
       return [
         "' DSH HUD autostart (packaged build; delete this file to disable).",
         "' Runs the app without a console window (window style 0).",
+        "' Every run appends one line to %LOCALAPPDATA%\\dsh-hud\\autostart.log so a",
+        "' logon failure is diagnosable instead of a silent no-op (2026-12-04).",
+        'On Error Resume Next',
         'Set sh = CreateObject("WScript.Shell")',
         'sh.Run """' + packaged.exe + '"" --no-sandbox --user-data-dir=""' +
           packaged.udd + '""", 0, False',
+        'Dim fso, f, logDir, line',
+        'logDir = "' + (process.env.LOCALAPPDATA || '') + '\\dsh-hud"',
+        'Set fso = CreateObject("Scripting.FileSystemObject")',
+        'If Not fso.FolderExists(logDir) Then fso.CreateFolder logDir',
+        'Set f = fso.OpenTextFile(logDir & "\\autostart.log", 8, True)',
+        'If Err.Number <> 0 Then',
+        '  line = Now & " FAILED " & Err.Number & " " & Err.Description',
+        'Else',
+        '  line = Now & " started " & "' + packaged.exe.replace(/'/g, "''") + '"',
+        'End If',
+        'f.WriteLine line',
+        'f.Close',
         '',
       ].join('\r\n');
     }
@@ -1801,7 +2295,8 @@ const PROTOCOL_VERSION = 1;
       "$lnk.IconLocation = '" + psQuote(packaged.exe + ',0') + "';",
       "$lnk.Description = 'DSH HUD';",
       '$lnk.Save();',
-      "if (Test-Path -LiteralPath '" + psQuote(lnk) + "') { 'ok' } else { 'missing' }",
+      "$chk = $ws.CreateShortcut('" + psQuote(lnk) + "');",
+      "if ((Test-Path -LiteralPath '" + psQuote(lnk) + "') -and ($chk.TargetPath -eq '" + psQuote(packaged.exe) + "')) { 'ok' } else { 'bad:' + $chk.TargetPath }",
     ].join(' ');
     const { code, out } = await runPowerShell(ps);
     if (code === 0 && /(^|\s)ok\s*$/.test(out) && existsSync(lnk)) {
@@ -2170,7 +2665,9 @@ const PROTOCOL_VERSION = 1;
       ipcBusy = true;
       const task = req.action === 'autostart'
         ? applyAutostart(Boolean(req.enabled)).then((file) => ({ ok: true, out: 'autostart ' + (req.enabled ? 'on' : 'off') + ' ' + file }))
-        : handleDesktopRequest(req);
+        : req.action === 'balance'
+          ? balanceWatch.refresh()
+          : handleDesktopRequest(req);
       void task
         .then(async (res) => {
           const file = path.join(dir, 'result.json');
@@ -2205,8 +2702,11 @@ const PROTOCOL_VERSION = 1;
   // no-op and their fake ctx never sees an `on` call.
   const disposeNotify = installTurnNotify({ ctx, sendControl, log });
   const disposeStatus = installStatusWatch({ ctx, sendControl, log });
+  const disposeApproval = installApprovalWatch({ ctx, sendControl, log });
   const disposeForeground = installForegroundWatch({ sendControl, log, spawn });
-  const disposeBalance = installBalanceWatch({ log, sendControl });
+  const balanceWatch = installBalanceWatch({ ctx, log, sendControl });
+  const capsFile = writePluginCaps();
+  log('plugin caps written: ' + (capsFile || 'failed'));
 
   const timer = setInterval(() => {
     if (disposed) return;
@@ -2221,14 +2721,16 @@ const PROTOCOL_VERSION = 1;
     disposed = true;
     APPLIED_KEYS.delete(applyKey);
     clearInterval(timer);
+    if (discoveryRetryTimer) { clearTimeout(discoveryRetryTimer); discoveryRetryTimer = null; }
     clearInterval(ipcTimer);
     if (updateTimer) clearInterval(updateTimer);
     if (updateKickTimer) clearTimeout(updateKickTimer);
     if (respawnTimer) clearTimeout(respawnTimer);
     disposeNotify();
     disposeStatus();
+    disposeApproval();
     disposeForeground();
-    disposeBalance();
+    balanceWatch.dispose();
     clearStable();
     abort.abort();
     if (child) {

@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert';
 
 import { installStatusWatch } from '../../../plugin/index.js';
+process.env.DSH_HUD_NO_APPROVAL_SNAPSHOT = '1';
 
 function harness(env = {}) {
   const writes = [];
@@ -101,5 +102,19 @@ test('status: dispose drops the listener and any pending flush', async () => {
   await tick();
   assert.equal(h.writes.length, 0, 'pending flush is cancelled');
   assert.equal(h.count('agent/status'), 0, 'listener removed');
+  h.restore();
+});
+
+test('status: tolerates alternate payload shapes (agent string / agentId / state.status)', async () => {
+  const h = harness();
+  const dispose = h.install();
+  h.fire('agent/status', { agent: 'a1', status: 'running' });
+  h.fire('agent/status', { agentId: 'a2', state: { status: 'running' } });
+  h.fire('agent/status', { id: 'a3', status: { kind: 'running' } });
+  await tick();
+  const last = h.writes[h.writes.length - 1];
+  assert.equal(last.action, 'status');
+  assert.equal(last.data.active, 3);
+  dispose();
   h.restore();
 });

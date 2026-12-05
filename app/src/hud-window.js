@@ -107,7 +107,10 @@ class HudWindow {
     this._notifyTimer = null; // re-emits once the 15s glow expires
     this._macros = macros.loadMacros(this._macroLoadFile()); // 0.6.0 quick macros
     this._status = { active: 0 }; // 0.6.0 running-turn indicator (status ring)
+    this._pending = { active: false, sessionId: null }; // R-6 waiting-for-approval
     this._balance = null; // 0.7.0 R-5 formatted text (null = unknown)
+    this._balanceHint = ''; // 0.7.0 R-5: hint when no balance is configured
+    this._balanceDetail = ''; // 0.8.0: 赠送/充值 breakdown for the toast
     this._balanceCache = balance.createBalanceCache(); // 60s ttl
     this._macroManagerOpen = false; // 0.7.0 R-9 overlay state
   }
@@ -232,7 +235,8 @@ class HudWindow {
   }
 
   showPanel(options = {}) {
-    const wantFocus = options.focus !== false;
+
+    if (this._pending && this._pending.active) this.setPending({ active: false, sessionId: this._pending.sessionId });    const wantFocus = options.focus !== false;
     diag(`showPanel enter mode=${this.mode} visible=${!!this.win && this.win.isVisible()} focus=${wantFocus}`);
     // 重拉守卫（D4）：面板已展开且可见时，重复 showPanel 只做聚焦，不重排/
     // 不重挂载 WebContentsView，避免插件反复 re-launch 时反复抢焦点。
@@ -1425,6 +1429,34 @@ class HudWindow {
   }
 
   // 0.6.0: running-turn count pushed by the plugin (agent/status transitions).
+  setPending(data) {
+    const active = !!(data && data.active === true);
+    const sessionId = (data && data.sessionId) || null;
+    const changed = active !== this._pending.active;
+    this._pending = { active, sessionId };
+    this._log('pending: ' + (active ? 'awaiting human' : 'cleared'));
+    if (changed && active && this.state && this.state.mode !== 'panel') {
+      try {
+        this._notifyPendingToast();
+      } catch (err) {
+        this._log('pending toast failed: ' + (err && err.message));
+      }
+    }
+    this._emitState();
+  }
+
+  _notifyPendingToast() {
+    const { Notification } = require('electron');
+    if (!Notification || !Notification.isSupported()) return;
+    const n = new Notification({
+      title: 'DSH 助手 · 待确认',
+      body: '有操作在等待你的确认，点这里打开面板。',
+    });
+    n.on('click', () => this.showPanel());
+    n.show();
+    this._log('pending toast shown');
+  }
+
   setStatus(data) {
     const active = data && Number.isFinite(Number(data.active)) ? Math.max(0, Number(data.active)) : 0;
     const changed = active !== this._status.active;
@@ -1448,12 +1480,14 @@ class HudWindow {
     } catch (err) {
       this._log('balance read failed: ' + (err && err.message));
     }
-    const text = next
-      ? next.hint || balance.formatMoney(next.currency, next.total)
-      : null;
-    if (text === this._balance) return;
-    this._balance = text;
-    this._log('balance: ' + (text || 'unavailable'));
+    const money = next && Number.isFinite(Number(next.total))
+      ? balance.formatMoney(next.currency, next.total)
+      : '';
+    this._balanceHint = next && next.hint ? next.hint : '';
+    this._balanceDetail = next && Array.isArray(next.detail) ? next.detail.join(' · ') : '';
+    if (money === this._balance) return;
+    this._balance = money;
+    this._log('balance: ' + (money || 'unavailable'));
     this._emitState();
   }
 
@@ -1494,7 +1528,19 @@ class HudWindow {
   }
 
   _openMacroManager() {
-    if (this.mode !== 'panel' || this._macroManagerOpen) return;
+    if (this.mode !== 'panel') return;
+    if (this._macroManagerOpen) {
+      // Already open: refresh the list instead of going dead (the palette may
+      // have been toggled on top of it).
+      this._sendMacroData();
+      return;
+    }
+    if (this._paletteOpen) {
+      // Palette and manager share the detached-web slot; keep the main-process
+      // flag in sync with the renderer, which hides the palette on macro open.
+      this._paletteOpen = false;
+      this.win.webContents.send('hud:palette-close', {});
+    }
     this._macroManagerOpen = true;
     this._log('macro manager open request');
     // The embedded DSH view is a native layer on top of the shell DOM.
@@ -1603,8 +1649,7 @@ class HudWindow {
       if (alertPhase !== 'idle') payload.alert = { phase: alertPhase, unread: this._notify.unread };
       // 0.6.0: only present while turns are running, same shape-preserving rule.
       if (this._status.active > 0) payload.status = { active: this._status.active };
-      // 0.7.0 R-5: only present when a balance is known (shape-stable).
-      if (this._balance) payload.balance = { text: this._balance };
+      if (this._pending.active) payload.pending = { sessionId: this._pending.sessionId };
       this.win.webContents.send('hud:state', payload);
     }
   }
@@ -1876,11 +1921,18 @@ class HudWindow {
 
   _openPalette() {
     if (this.mode !== 'panel' || this._paletteOpen) return;
+    // One overlay at a time (user 2026-12-04): the macro manager owns the
+    // detached-web state, so opening the palette must close it first —
+    // otherwise the manager ends up behind the re-attached native view.
+    if (this._macroManagerOpen) this._closeMacroManager();
+    this._refreshBalance(false);
     const builtin = [
       { id: 'open-dsh-desktop', label: '打开 DSH 桌面窗口', run: () => this._openDshDesktop() },
       { id: 'open-dsh-panel', label: '打开 DSH 浮窗', run: () => this.showPanel() },
       { id: 'token-topup', label: 'Token 补充', run: () => this._openTokenWindow() },
       { id: 'check-update', label: '检查更新', run: () => this._checkUpdate().catch(() => {}) },
+      // 0.8.0 R-5: balance is no longer a footer line — it is an action.
+      { id: 'balance', label: this._balanceLabel(), run: () => this._showBalance() },
       // 0.7.0 R-9: open the macro manager overlay (list/add/edit/delete).
       { id: 'macro-manage', label: '宏 · 管理…', run: () => this._openMacroManager() },
       // 测试项：只验证「仓库改动 → 构建 → 运行中的面板」这条通路，不做任何事。
@@ -1921,6 +1973,89 @@ class HudWindow {
     }
   }
 
+  // 0.8.0 R-5: ask the host plugin for a live balance refresh. Best effort:
+  // resolves null when the plugin is absent or slow, so the toast still shows
+  // the cached value instead of hanging.
+  _requestBalanceRefresh() {
+    return new Promise((resolve) => {
+      // 0.8.0: never send an IPC action an older plugin does not implement — it
+      // would read `balance` as "focus the DSH window" and pop the desktop app.
+      const capsFile = path.join(process.env.LOCALAPPDATA || '', 'dsh-hud', 'plugin-caps.json');
+      const caps = balance.readPluginCaps(capsFile);
+      if (!caps || !caps.capabilities.includes('balance')) {
+        this._log(
+          'balance refresh skipped: ' +
+            (caps ? `plugin ${caps.version} has no balance capability` : 'no plugin capabilities file'),
+        );
+        resolve(null);
+        return;
+      }
+      const dir = this._ipcDir();
+      const id = `${process.pid}-bal-${Date.now()}`;
+      try {
+        fs.mkdirSync(dir, { recursive: true });
+        const tmp = path.join(dir, `request.${process.pid}.tmp`);
+        fs.writeFileSync(tmp, JSON.stringify({ id, action: 'balance', at: Date.now() }));
+        fs.renameSync(tmp, path.join(dir, 'request.json'));
+      } catch (err) {
+        this._log('balance refresh request failed: ' + (err && err.message));
+        resolve(null);
+        return;
+      }
+      const started = Date.now();
+      const poll = () => {
+        if (Date.now() - started > 3000) {
+          this._log('balance refresh timeout');
+          resolve(null);
+          return;
+        }
+        try {
+          const res = JSON.parse(fs.readFileSync(path.join(dir, 'result.json'), 'utf8'));
+          if (res && res.id === id) {
+            resolve({ ok: !!res.ok, out: String(res.out || '') });
+            return;
+          }
+        } catch {
+          /* not written yet */
+        }
+        setTimeout(poll, 200);
+      };
+      setTimeout(poll, 300);
+    });
+  }
+
+  // 0.8.0: say *why* there is no number instead of showing a bare "余额" — a
+  // silent "余额" reads like a wrong value (user 2026-12-04).
+  _balanceLabel() {
+    if (this._balance) return `余额 · ${this._balance}`;
+    if (this._balanceHint && /未配置|not configured/i.test(this._balanceHint)) return '余额（未配置）';
+    return '余额（更新失败）';
+  }
+
+  // 0.8.0 R-5: show the account balance as a toast instead of a permanent
+  // footer line under the palette.
+  async _showBalance() {
+    // Real-time: ask the host plugin to hit the API right now (it owns the key
+    // and the credential store), then read whatever it wrote back.
+    this._log('palette: balance refresh requested');
+    await this._requestBalanceRefresh();
+    this._refreshBalance(true);
+    const detail = this._balanceDetail ? `\n${this._balanceDetail}` : '';
+    const body = this._balance
+      ? `当前余额：${this._balance}${detail}`
+      : (this._balanceHint ||
+        '获取余额失败：插件没有返回数据。重启 DSH 桌面端后再试。');
+    this._log('palette: balance ' + (this._balance || 'unavailable'));
+    try {
+      const { Notification } = require('electron');
+      if (Notification && Notification.isSupported()) {
+        new Notification({ title: 'DSH 助手 · 余额', body, silent: true }).show();
+      }
+    } catch (err) {
+      this._log('balance toast failed: ' + (err && err.message));
+    }
+  }
+
   _closePalette() {
     if (!this._paletteOpen) return;
     this._paletteOpen = false;
@@ -1932,8 +2067,9 @@ class HudWindow {
     if (this.win && !this.win.isDestroyed()) {
       try { this.win.webContents.send('hud:palette-close'); } catch { /* gone */ }
     }
-    // Re-attach the embedded view and give focus back to its input.
-    if (this.web) {
+    // Re-attach the embedded view and give focus back to its input — unless
+    // the macro manager is the overlay that still owns the detached view.
+    if (this.web && !this._macroManagerOpen) {
       this.web.attach();
       this.web.focus();
     }

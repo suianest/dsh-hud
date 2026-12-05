@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+process.env.DSH_HUD_NO_APPROVAL_SNAPSHOT = '1';
 
 process.env.DSH_HUD_NO_FOCUS_WATCH = '0';
 

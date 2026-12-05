@@ -4,8 +4,8 @@ An always-on desktop capsule for **DeepSeek Harness (DSH)**: a 64 px whale bubbl
 520×720 panel with the full DSH Web UI embedded — talk to your agent, run commands and keep an eye on
 running tasks without switching back to a browser.
 
-- App (Electron companion) version: **0.7.0**
-- Plugin package (`dsh-hud-capsule`) version: **0.7.0**
+- App (Electron companion) version: **0.8.0**
+- Plugin package (`dsh-hud-capsule`) version: **0.8.0**
 - Windows 10 1809+ / Windows 11, x64
 
 ## How it works
@@ -15,6 +15,20 @@ one-shot token). The Electron companion reads that file, loads the Web UI with t
 session partition, and renders it as a frameless desktop capsule. The plugin also refreshes the URL when
 the DSH port changes, starts the companion together with DSH (direct child process since 0.5.5), removes
 the legacy scheduled task, and registers the `/dsh-hud` command.
+
+## What's new in 0.8.0
+
+- **Waiting-for-approval amber band.** Whenever any agent (including other workspaces) is blocked on a
+  tool approval or a question, the whale outline stays amber until you answer. Two sources are merged:
+  session events (instant) and a 2-second scan of the local session event logs (covers other agents).
+- **Running band fades out instead of snapping.** The blue comet keeps moving for 3 seconds after a turn
+  ends, then disappears; approval/red states always win.
+- **Faster status recovery.** The plugin replays the current agent status every 15 seconds, so restarting
+  the HUD no longer leaves the band missing until the next event.
+- **Realtime balance.** Clicking *Balance* asks `api.deepseek.com/user/balance` on the spot (key from
+  `DEEPSEEK_API_KEY`, `config.json`, or the DSH credential store) and shows granted / topped-up details.
+- **Discovery retry.** If the token is not ready yet, the plugin refuses to write a broken
+  `discovery.json` and retries with backoff instead of leaving the panel stuck on 401.
 
 ## Install
 
@@ -62,6 +76,8 @@ download the repository zip and point the plugin dialog at the unpacked folder i
 | Command palette | `⌘` button or `Ctrl+K` |
 | Open the DSH desktop window | palette → "Open DSH desktop window" |
 | Move / snap | drag the capsule (edges snap) |
+| Balance | palette → "Balance" (realtime) |
+| Macros | palette → any `Macro ·` item, or *Manage macros…* |
 | Quit | right-click the capsule → Quit |
 
 The panel is frameless and transparent; DSH's own window controls are hidden while embedded, so the
@@ -89,6 +105,7 @@ security suites (WuKong, 360, Huorong, Defender SmartScreen) may flag its first 
 - Repository: <https://github.com/suianest/dsh-hud>
 - Releases / portable zip: <https://github.com/suianest/dsh-hud/releases/latest>
 - Install guide (PDF): <https://github.com/suianest/dsh-hud/releases/latest/download/dsh-hud-install-flow.pdf>
+- Feature guide 0.8.0 (PDF, 10 pages): <https://github.com/suianest/dsh-hud/blob/main/docs/dsh-hud-guide.pdf>
 - Issues: <https://github.com/suianest/dsh-hud/issues>
 
 MIT licensed.
@@ -97,7 +114,7 @@ MIT licensed.
 
 ## 中文文档
 
-中文完整说明（截图、四条安装路线、安全软件拦截、原理、目录结构、开发与已知限制）保留如下。
+中文完整说明（截图、三条安装路线、安全软件拦截、原理、目录结构、开发与已知限制）保留如下。
 
 ### 截图
 
@@ -109,9 +126,21 @@ MIT licensed.
 
 ![胶囊](https://cdn.jsdelivr.net/gh/suianest/dsh-hud@main/screenshots/capsule.png)
 
-**状态与提醒（0.6.0）**：DSH 有智能体在跑时，鲸鱼轮廓常驻一圈蓝色光带；一轮任务跑完则变红点（点一下就清，DSH 窗口在前台时自动视为已读）。
+**状态与提醒（0.8.0）**：有智能体在跑时鲸鱼轮廓亮蓝色彗星弧（一轮结束后继续跑 3 秒再淡出）；有任务等你审批时整圈变琥珀色并一直亮到你点掉；一轮任务跑完会红发光 15 秒后转红点（点一下即清，DSH 窗口在前台时自动视为已读）。
 
 ![状态与提醒](https://cdn.jsdelivr.net/gh/suianest/dsh-hud@main/screenshots/status-and-alert.png)
+
+真实使用场景（游戏无边框全屏 / 直播 / 工作桌面 / 胶囊特写）：
+
+| 游戏 | 直播 |
+|---|---|
+| ![游戏](https://cdn.jsdelivr.net/gh/suianest/dsh-hud@main/screenshots/scene-game.png) | ![直播](https://cdn.jsdelivr.net/gh/suianest/dsh-hud@main/screenshots/scene-video.png) |
+
+| 工作桌面 | 胶囊 64×64 |
+|---|---|
+| ![工作](https://cdn.jsdelivr.net/gh/suianest/dsh-hud@main/screenshots/scene-work.png) | ![胶囊](https://cdn.jsdelivr.net/gh/suianest/dsh-hud@main/screenshots/scene-capsule.png) |
+
+完整图文说明（10 页 PDF）：<https://github.com/suianest/dsh-hud/blob/main/docs/dsh-hud-guide.pdf>
 
 > 截图里的深蓝／金边配色来自下面推荐的社区皮肤，**不是 HUD 自带**；不装皮肤时面板会跟随 DSH 默认的浅色／深色主题。
 
@@ -134,14 +163,14 @@ MIT licensed.
 |---|---|---|
 | 用户看到什么 | 一个解压目录，双击 `DSH HUD.lnk` | DSH 里多一个插件；插件代建登录启动项 + 桌面/开始菜单快捷方式 |
 | 需要准备 | 应用包（zip） | 只需在 DSH 里装插件（应用包首次自动下载） |
-| 怎么起来 | 双击快捷方式 / 开机自启 | 随 DSH 启动（计划任务）/ 登录自启 / 双击快捷方式 / `/dsh-hud on` |
+| 怎么起来 | 双击快捷方式 / 开机自启 | 随 DSH 启动（子进程）/ 登录自启（`Startup\dsh-hud.lnk`）/ 双击快捷方式 / `/dsh-hud on` |
 | 插件是否必需 | 是（否则面板连不上 DSH，显示错误页） | 是 |
 
-> 说明：插件形态下，**应用包由插件首次运行时自动从 Release 下载**（约 151 MB，校验 SHA-256 后解压到 `%LOCALAPPDATA%\DSH HUD`；设 `DSH_HUD_NO_AUTO_INSTALL=1` 可关）。插件由 DSH 宿主进程加载，直接 `spawn` Electron 会被系统拒绝（`0x80000003`，Chromium 在 JS 之前就崩），所以启动走的是**计划任务** `dsh-hud-launch`：任务在独立进程树、普通令牌下运行，不需要人工确认。插件形态指的是**装完不用自己管启动**，不是「只有插件就能跑」。
+> 说明：插件形态下，**应用包由插件首次运行时自动从 Release 下载**（约 151 MB，校验 SHA-256 后解压到 `%LOCALAPPDATA%\DSH HUD`；设 `DSH_HUD_NO_AUTO_INSTALL=1` 可关）。插件由 DSH 宿主进程加载：0.5.5 起改为**由插件直接 `spawn` 应用**（独立进程树、普通令牌、无窗口），计划任务 `dsh-hud-launch` 已删除；登录自启写的是 `Startup\dsh-hud.lnk`（指向 exe 并带 `--no-sandbox --user-data-dir`），任务管理器里可见、可禁用。插件形态指的是**装完不用自己管启动**，不是「只有插件就能跑」。
 
 ---
 
-### 四条安装路线（按推荐顺序）
+### 三条安装路线（按推荐顺序）
 
 | 路线 | 适合谁 | 怎么做 | 需要 git |
 |---|---|---|---|
@@ -213,7 +242,7 @@ MIT licensed.
    >
    > **没装 git 就用 B2**：下载 <https://github.com/suianest/dsh-hud/archive/refs/heads/main.zip>（国内可用 `https://gh-proxy.com/` 前缀），解压后填**解压出来的那一层目录**（里面有 `cordis.patch.yml` 和 `plugin/`）。
 
-3. 插件负责：写 `%LOCALAPPDATA%\dsh-hud\discovery.json`（每 15s 刷新）、注册计划任务 `dsh-hud-launch`、写登录启动项、代建桌面与开始菜单快捷方式、处理 `/dsh-hud` 命令与 IPC 桥。
+3. 插件负责：写 `%LOCALAPPDATA%\dsh-hud\discovery.json`（每 15s 刷新，token 未就绪时退避重试）、直接 spawn 应用（失败才回退计划任务）、写登录启动项 `Startup\dsh-hud.lnk`、代建桌面与开始菜单快捷方式、处理 `/dsh-hud` 命令与 IPC 桥。
    **首次定位到打包版 HUD 时，插件会自动写一次登录启动项**（`Startup\dsh-hud.cmd`），并在同目录记下 `autostart.json`（`by: plugin-first-run`）——之后在右键菜单里关掉「开机自启」就不会被重新装上。想跳过这次自动安装，启动 DSH 前设 `DSH_HUD_NO_AUTOSTART=1`。
 4. 重新登录一次（或 `/dsh-hud on`），胶囊出现，之后不用碰快捷方式。
 
@@ -221,12 +250,12 @@ MIT licensed.
 
    | 命令 | 作用 |
    |---|---|
-   | `/dsh-hud on` | 启动胶囊（走计划任务，无需人工确认） |
+   | `/dsh-hud on` | 启动胶囊（插件直接 spawn，无需人工确认） |
    | `/dsh-hud off` | 退出胶囊进程 |
    | `/dsh-hud status` | 查看是否在运行、安装路径 |
    | `/dsh-hud toggle` / `show` / `hide` / `reload` | 开关 / 显示 / 隐藏 / 重载已运行的胶囊 |
 
-   **跟随 DSH 启动**：插件在 DSH 启动时用同一个计划任务把胶囊拉起来（默认开启）。不想要就设 `DSH_HUD_AUTOSTART_WITH_DSH=0`，或在右键菜单里关掉「开机自启」（那样连登录自启也一起关）。
+   **跟随 DSH 启动**：插件在 `apply()` 时直接 spawn 胶囊（默认开启）。不想要就设 `DSH_HUD_AUTOSTART_WITH_DSH=0`，或在右键菜单里关掉「开机自启」（那样连登录自启也一起关）。
 
    插件定位应用包的顺序：`config.hudDir` / `config.exePath` → 环境变量 `DSH_HUD_DIR` / `DSH_HUD_EXE` → `config.local.json` → 常见安装目录（`%LOCALAPPDATA%\DSH HUD\…`、`%LOCALAPPDATA%\Programs\DSH HUD\…`）→ 仓库 `dist\win-unpacked\app\DSH HUD.exe`（新布局优先，回退旧平铺）。都找不到时在日志和 `/dsh-hud` 里给出可读提示，不会崩。
 
@@ -306,7 +335,7 @@ dsh-hud/
 │  │  └─ constants.js       # 尺寸 / 阈值
 │  ├─ renderer/             # shell 界面（胶囊 / 面板 / 命令面板）
 │  └─ scripts/              # run / check / build / make-portable
-├─ plugin/                  # Cordis 插件（discovery / 计划任务 / IPC / 自启 / 快捷方式 / 命令）
+├─ plugin/                  # Cordis 插件（discovery / spawn / IPC / 自启 / 快捷方式 / 命令）
 ├─ scripts/                 # setup.mjs（一键环境）、run-hud-capture.cmd、probe-webui.mjs
 ├─ tests/e2e/               # 单元与集成测试
 ├─ screenshots/             # README 用截图
@@ -335,7 +364,7 @@ node app/scripts/make-portable.js # 打包到 dist/win-unpacked + zip + 快捷�
 - 必须带 `--no-sandbox` 启动（快捷方式 / 启动脚本已内置；直接双击 exe 会崩）。这是当前机器环境的限制，不是设计选择。
 - 双屏、跨 DPI（100% ↔ 150%）缩放尚未真机验证。
 - 打包为纯 JS 兜底（沙箱里 electron-builder 的 spawn 会被拒），exe 未嵌图标 / 版本资源。
-- 插件直接 `spawn` Electron 不可行；启动统一走计划任务（无需管理员、不弹 UAC）。`spawnApp` / `shellLaunch` 两条实验路径默认关闭，留作调试。
+- 0.5.5 前插件直接 `spawn` 会被系统拒绝（`0x80000003`）；0.5.5 起改为子进程 + 普通令牌后可行，计划任务降级为兜底（`DSH_HUD_USE_TASK=1` 可强制旧路径）。
 - `manifest.json` 在部分网络下 raw / jsDelivr 不可达，靠四源回退；如果你的网络全挂，可在 `config.local.json` 里用 `DSH_HUD_MANIFEST_URL` 指到自建镜像。
 
 ### 许可证

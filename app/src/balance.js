@@ -50,9 +50,13 @@ function readFileBalance(file) {
     }
     const total = Number(parsed && parsed.total);
     if (!Number.isFinite(total)) return null;
+    const detail = [];
+    if (parsed && parsed.granted !== undefined && parsed.granted !== '') detail.push('赠送 ¥' + parsed.granted);
+    if (parsed && parsed.topped !== undefined && parsed.topped !== '') detail.push('充值 ¥' + parsed.topped);
     return {
       currency: typeof parsed.currency === 'string' && parsed.currency ? parsed.currency : 'CNY',
       total,
+      ...(detail.length ? { detail } : {}),
       fetchedAt: typeof parsed.fetchedAt === 'string' ? parsed.fetchedAt : null,
     };
   } catch {
@@ -97,6 +101,7 @@ function createBalanceCache(options = {}) {
 }
 
 module.exports = {
+  readPluginCaps,
   CACHE_MS,
   balanceFilePath,
   createBalanceCache,
@@ -105,3 +110,16 @@ module.exports = {
   readBalance,
   readFileBalance,
 };
+
+// 0.8.0: capabilities advertised by the running plugin. The HUD must not send
+// an IPC action that the installed plugin lacks (an old plugin treats unknown
+// actions as "focus the DSH window").
+function readPluginCaps(file) {
+  try {
+    const caps = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (caps && Array.isArray(caps.capabilities)) return caps;
+  } catch {
+    /* no caps file yet */
+  }
+  return null;
+}

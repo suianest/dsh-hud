@@ -189,6 +189,10 @@ if (!gotLock) {
         status: (obj) => {
           if (hud && obj && obj.data) hud.setStatus(obj.data);
         },
+        // R-6: the host says a turn is blocked waiting for a human.
+        pending: (obj) => {
+          if (hud && obj && obj.data) hud.setPending(obj.data);
+        },
         // 0.7.0 R-5: authoritative balance pushed by the host plugin.
         balance: (obj) => {
           if (hud && obj && obj.data) hud.setBalance(obj.data);

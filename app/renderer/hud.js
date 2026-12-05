@@ -32,8 +32,7 @@
   const paletteInput = document.getElementById('palette-input');
   const paletteList = document.getElementById('palette-list');
   const paletteBackdrop = document.getElementById('palette-backdrop');
-  // 0.7.0 R-5 / R-9: balance line + macro manager overlay.
-  const paletteBalance = document.getElementById('palette-balance');
+  // 0.7.0 R-9: macro manager overlay.
   const macroManager = document.getElementById('macro-manager');
   const macroList = document.getElementById('macro-list');
   const macroForm = document.getElementById('macro-form');
@@ -71,6 +70,19 @@
     new ResizeObserver(scheduleReport).observe(webHost);
   }
   window.addEventListener('resize', scheduleReport);
+
+  // 0.8.0: the shell must never scroll. Wheel events that land on the shell
+  // (the 8px margins around the embedded page) used to move the whole card and
+  // read as "the capsule border grows outward" (user 2026-12-04).
+  window.addEventListener(
+    'wheel',
+    (event) => {
+      if (event.target === document.documentElement || event.target === document.body) {
+        event.preventDefault();
+      }
+    },
+    { passive: false },
+  );
 
   function setMode(mode) {
     // P-20 (2026-12-01): every hud:state used to re-apply the mode classes and
@@ -350,8 +362,8 @@
     if (!alreadyOpen) fillMacroForm(null);
     else updateMacroButtons();
     renderMacroRows();
-    if (palette) palette.hidden = true;
-    if (paletteBackdrop) paletteBackdrop.hidden = true;
+    // Only one overlay at a time: opening the manager dismisses the palette.
+    closePalette();
     if (macroManager) macroManager.hidden = false;
     if (macroLabel) macroLabel.focus();
   }
@@ -400,6 +412,15 @@
       setMacroMsg('已删除');
     });
   }
+  // Esc closes the macro manager overlay (it swallows the key so the palette
+  // handler below never sees it).
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || !macroManager || macroManager.hidden) return;
+    e.preventDefault();
+    e.stopPropagation();
+    closeMacroManager();
+    if (hud.macroHide) hud.macroHide();
+  }, true);
   hud.onMacroData((payload) => openMacroManager(payload));
   hud.onMacroClose(() => closeMacroManager());
   hud.onMacroSaved((payload) => {
@@ -442,6 +463,10 @@
   }
 
   function openPalette(payload) {
+    // Palettes and the macro manager must never stack (user 2026-12-04: the
+    // manager stayed behind the palette and looked stuck). Re-opening the
+    // palette closes the manager first.
+    closeMacroManager();
     paletteAll = (payload && Array.isArray(payload.items)) ? payload.items : [];
     paletteSelected = 0;
     if (palette) palette.hidden = false;
@@ -497,25 +522,60 @@
     document.documentElement.dataset.hudTheme = theme === 'light' ? 'light' : 'dark';
   });
 
+  let dotArmed = false;
+  let fadeTimer = null;
+
   let paintedMode = null;
   hud.onState((state) => {
     if (panelCommand) panelCommand.classList.toggle('has-update', !!(state && state.pluginUpdate));
-    // 0.7.0 R-5: account balance under the palette card (hidden without data).
-    if (paletteBalance) {
-      const balanceText = state && state.balance && state.balance.text ? state.balance.text : '';
-      paletteBalance.textContent = balanceText;
-      paletteBalance.hidden = !balanceText;
-    }
     // P-16: red glow right after a turn finishes, then a plain red dot until
     // the capsule is clicked.
     const capsuleRoot = document.getElementById('capsule');
     const capsuleDot = document.getElementById('capsule-dot');
     const alertPhase = state && state.alert ? state.alert.phase : 'idle';
     if (capsuleRoot) capsuleRoot.dataset.alert = alertPhase === 'glow' ? 'glow' : '';
-    if (capsuleDot) capsuleDot.hidden = alertPhase !== 'dot';
-    // 0.6.0: a thin blue ring while any DSH turn is running (red glow wins visually).
+    // A badge stays up for the whole unread period (user 2026-12-03): two turns
+    // finishing one after the other used to blink the dot away and back (each
+    // completion re-enters the glow phase). Once the dot has appeared it must
+    // survive later glows until the unread state is actually cleared.
+    if (capsuleDot) {
+      if (alertPhase === 'idle') {
+        dotArmed = false;
+        capsuleDot.hidden = true;
+      } else if (alertPhase === 'dot') {
+        dotArmed = true;
+        capsuleDot.hidden = false;
+      } else {
+        capsuleDot.hidden = !dotArmed;
+      }
+    }
+    // 3-second fade-out after a run stops (user picked option C, 2026-12-05).
+    // pending / running still win immediately; only the idle transition lingers.
+    const applyStatusAttr = (pending, running) => {
+      if (!capsuleRoot) return;
+      if (fadeTimer) { clearTimeout(fadeTimer); fadeTimer = null; }
+      if (pending) { capsuleRoot.dataset.status = 'pending'; return; }
+      if (running) { capsuleRoot.dataset.status = 'running'; return; }
+      const prev = capsuleRoot.dataset.status;
+      if (prev === 'running' || prev === 'fading') {
+        capsuleRoot.dataset.status = 'fading';
+        fadeTimer = setTimeout(() => {
+          fadeTimer = null;
+          if (capsuleRoot && capsuleRoot.dataset.status === 'fading') capsuleRoot.dataset.status = '';
+        }, 3000);
+        return;
+      }
+      capsuleRoot.dataset.status = '';
+    };
+
+    // 0.6.0: a thin blue ring while any DSH turn is running. R-6: a pending
+    // approval means the turn is blocked, so the band turns amber until the
+    // user decides (red glow briefly overrides both).
+    const pending = !!(state && state.pending);
     const running = !!(state && state.status && state.status.active > 0);
-    if (capsuleRoot) capsuleRoot.dataset.status = running ? 'running' : '';
+    // R-6: an unresolved approval blocks the turn, so amber replaces blue while
+    // anything is waiting for the user. Red glow still wins for a moment.
+    applyStatusAttr(pending, running);
     setMode(state.mode);
     body.classList.toggle('opaque', !!state.opaque);
     if (state.mode !== paintedMode) {

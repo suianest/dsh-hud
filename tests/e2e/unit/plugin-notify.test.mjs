@@ -16,6 +16,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+process.env.DSH_HUD_NO_APPROVAL_SNAPSHOT = '1';
 
 const HERE = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
 const ROOT = path.resolve(HERE, '..', '..', '..');
@@ -241,3 +242,4 @@ test('notify: a malformed session cannot throw out of the handler', () => {
   assert.deepEqual(h.logs, ['notify handler failed: header exploded']);
   assert.equal(h.timers.size, 0, 'the failed event did not open a batch');
 });
+

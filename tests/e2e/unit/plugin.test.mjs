@@ -19,6 +19,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+process.env.DSH_HUD_NO_APPROVAL_SNAPSHOT = '1';
 
 // Unit tests must never touch real machine state: no Startup\dsh-hud.cmd, no
 // scheduled-task rewrite, no 150 MB release download, no follow-DSH launch.

@@ -1099,6 +1099,46 @@ test('0.6.0: the palette lists quick macros and copies the chosen text', () => {
   assert.equal(hud.mode, 'panel', 'and keeps the panel open so the user can paste');
 });
 
+test('0.8.0: balance is a palette action instead of a footer line', async () => {
+  const ctx = setup({ discovery: freshDiscovery() });
+  const { hud, win } = boot(ctx);
+
+  hud.showPanel();
+  hud._openPalette();
+  const openMsg = win.webContents.sent.filter((m) => m.channel === 'hud:palette-open').pop();
+  const items = (openMsg && openMsg.payload && openMsg.payload.items) || [];
+  const balanceItem = items.find((it) => it.id === 'balance');
+  assert.ok(balanceItem, 'palette exposes a balance action');
+  assert.match(balanceItem.label, /^余额/, 'and labels it 余额');
+  // 0.8.0: with no data the label must say *why* (user 2026-12-04: a bare 余额 read as a wrong value).
+  assert.match(balanceItem.label, /（更新失败）|（未配置）/, 'and explains the missing number');
+
+  // The footer line is gone: hud:state no longer carries a balance field.
+  const stateMsg = win.webContents.sent.filter((m) => m.channel === 'hud:state').pop();
+  assert.equal('balance' in ((stateMsg && stateMsg.payload) || {}), false, 'no balance in state payload');
+
+  hud._requestBalanceRefresh = async () => null;
+  await hud._showBalance();
+  hud._closePalette();
+});
+
+test('R-6: a blocked turn flags the capsule as waiting for a human', () => {
+  const ctx = setup({ discovery: freshDiscovery() });
+  const { hud, win } = boot(ctx);
+
+  hud.setPending({ active: true, sessionId: 's1' });
+  let last = win.webContents.sent.filter((m) => m.channel === 'hud:state').pop();
+  assert.deepEqual(last && last.payload && last.payload.pending, { sessionId: 's1' }, 'pending reaches the renderer');
+
+  hud.setPending({ active: false, sessionId: 's1' });
+  last = win.webContents.sent.filter((m) => m.channel === 'hud:state').pop();
+  assert.equal('pending' in last.payload, false, 'cleared pending drops the field');
+
+  hud.setPending({ active: 'yes' });
+  last = win.webContents.sent.filter((m) => m.channel === 'hud:state').pop();
+  assert.equal('pending' in last.payload, false, 'malformed payloads are ignored');
+});
+
 test('0.6.0: a running agent lights the status ring; idle clears it', () => {
   const ctx = setup({ discovery: freshDiscovery() });
   const { hud, win } = boot(ctx);
@@ -1115,3 +1155,45 @@ test('0.6.0: a running agent lights the status ring; idle clears it', () => {
   last = win.webContents.sent.filter((m) => m.channel === 'hud:state').pop();
   assert.equal('status' in last.payload, false, 'malformed counts are ignored');
 });
+
+test('2026-12-04: opening the palette closes the macro manager instead of stacking overlays', () => {
+  const ctx = setup({ discovery: freshDiscovery() });
+  const { hud, win } = boot(ctx);
+  hud.showPanel();
+  hud._openMacroManager();
+  assert.equal(hud._macroManagerOpen, true, 'manager opens');
+  assert.equal(hud.web.attached, false, 'manager detaches the native web view');
+
+  hud._openPalette();
+  assert.equal(hud._paletteOpen, true, 'palette opens');
+  assert.equal(hud._macroManagerOpen, false, 'manager is closed, not left underneath');
+  assert.ok(
+    win.webContents.sent.some((m) => m.channel === 'hud:macro-close'),
+    'renderer told to hide the manager panel'
+  );
+});
+
+test('2026-12-04: opening the macro manager closes the palette; closing the palette never re-attaches the view', () => {
+  const ctx = setup({ discovery: freshDiscovery() });
+  const { hud, win } = boot(ctx);
+  hud.showPanel();
+  hud._openPalette();
+  assert.equal(hud._paletteOpen, true);
+
+  hud._openMacroManager();
+  assert.equal(hud._macroManagerOpen, true, 'manager opens');
+  assert.equal(hud._paletteOpen, false, 'palette flag cleared');
+  assert.ok(
+    win.webContents.sent.some((m) => m.channel === 'hud:palette-close'),
+    'renderer told to hide the palette'
+  );
+  assert.equal(hud.web.attached, false, 'native view stays detached for the manager');
+
+  // A late palette-close (e.g. renderer race) must not re-attach the view
+  // underneath the still-open manager.
+  hud._paletteOpen = true;
+  hud._closePalette();
+  assert.equal(hud.web.attached, false, 'closing the palette keeps the view detached while the manager is open');
+  assert.equal(win.webContents.sent.some((m) => m.channel === 'hud:macro-data'), true, 'manager data sent');
+});
+

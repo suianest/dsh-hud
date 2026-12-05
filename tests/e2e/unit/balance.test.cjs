@@ -76,3 +76,15 @@ test('balance: createBalanceCache reuses a value for 60 s and can be cleared', (
   fs.writeFileSync(file, JSON.stringify({ total: 3 }));
   assert.equal(cache.get(now).total, 3);
 });
+
+test('balance: readPluginCaps parses capabilities and tolerates junk', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'caps-'));
+  const file = path.join(dir, 'plugin-caps.json');
+  assert.equal(balance.readPluginCaps(file), null);
+  fs.writeFileSync(file, 'not json');
+  assert.equal(balance.readPluginCaps(file), null);
+  fs.writeFileSync(file, JSON.stringify({ version: '0.8.0', capabilities: ['balance'] }));
+  const caps = balance.readPluginCaps(file);
+  assert.equal(caps.version, '0.8.0');
+  assert.deepEqual(caps.capabilities, ['balance']);
+});
