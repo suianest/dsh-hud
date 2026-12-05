@@ -1139,6 +1139,81 @@ test('R-6: a blocked turn flags the capsule as waiting for a human', () => {
   assert.equal('pending' in last.payload, false, 'malformed payloads are ignored');
 });
 
+test('R-6: the first approval pops a toast with the tool name; clicking it expands the panel', () => {
+  const ctx = setup({ discovery: freshDiscovery() });
+  const { hud } = boot(ctx);
+  hud.showCapsule();
+
+  hud.setPending({ active: true, count: 1, detail: '工具 shell 等待确认' });
+  const list = ctx.mock._notifications;
+  assert.equal(list.length, 1, 'one notification');
+  assert.equal(list[0].options.title, 'DSH 助手 · 待确认');
+  assert.match(list[0].options.body, /工具 shell 等待确认/);
+  assert.equal(list[0].shown, true);
+
+  list[0].emit('click');
+  assert.equal(hud.mode, 'panel', 'clicking the toast opens the panel (no session jump)');
+});
+
+test('R-6: no toast while the panel is open, while the HUD is focused, or when disabled', () => {
+  const ctx = setup({ discovery: freshDiscovery() });
+  const { hud, win } = boot(ctx);
+
+  hud.showPanel();
+  hud.setPending({ active: true, count: 1, detail: 'a' });
+  assert.equal(ctx.mock._notifications.length, 0, 'panel open suppresses the toast');
+
+  hud.showCapsule();
+  win.focusedFlag = true;
+  hud.setPending({ active: false });
+  hud.setPending({ active: true, count: 2, detail: 'b' });
+  assert.equal(ctx.mock._notifications.length, 0, 'focused HUD suppresses the toast');
+
+  win.focusedFlag = false;
+  hud.setPending({ active: false });
+  setEnv({ DSH_HUD_NO_TOAST: '1' });
+  hud.setPending({ active: true, count: 3, detail: 'c' });
+  assert.equal(ctx.mock._notifications.length, 0, 'DSH_HUD_NO_TOAST=1 disables it');
+  setEnv({ DSH_HUD_NO_TOAST: undefined });
+});
+
+test('R-6: extra approvals while one is open only remind after 30 s', () => {
+  const ctx = setup({ discovery: freshDiscovery() });
+  const { hud } = boot(ctx);
+  hud.showCapsule();
+
+  hud.setPending({ active: true, count: 1, detail: 'one' });
+  assert.equal(ctx.mock._notifications.length, 1);
+  hud.setPending({ active: true, count: 2, detail: 'two' });
+  assert.equal(ctx.mock._notifications.length, 1, 'throttled inside the cooldown window');
+
+  hud._lastPendingToastAt = Date.now() - 31_000;
+  hud.setPending({ active: true, count: 3, detail: 'three' });
+  assert.equal(ctx.mock._notifications.length, 2, 'a later approval reminds once');
+  assert.match(ctx.mock._notifications[1].options.body, /共 3 个待确认/);
+});
+
+test('R-6: no WinRT notifications on this install -> an in-app card is shown instead', () => {
+  const ctx = setup({ discovery: freshDiscovery() });
+  const { hud } = boot(ctx);
+  hud.showCapsule();
+  const before = ctx.mock._state.windows.length;
+
+  const original = ctx.mock.Notification.isSupported;
+  ctx.mock.Notification.isSupported = () => false;
+  try {
+    hud.setPending({ active: true, count: 1, detail: '工具 shell 等待确认' });
+  } finally {
+    ctx.mock.Notification.isSupported = original;
+  }
+
+  assert.equal(ctx.mock._state.windows.length, before + 1, 'a toast window is created');
+  const toastWin = ctx.mock._state.windows[ctx.mock._state.windows.length - 1];
+  assert.ok(String(toastWin.loadedUrl).startsWith('data:text/html'), 'card is a data: URL');
+  assert.match(decodeURIComponent(toastWin.loadedUrl), /工具 shell 等待确认/);
+  assert.equal(ctx.mock._notifications.length, 0, 'no native notification attempted');
+});
+
 test('0.6.0: a running agent lights the status ring; idle clears it', () => {
   const ctx = setup({ discovery: freshDiscovery() });
   const { hud, win } = boot(ctx);

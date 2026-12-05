@@ -30,6 +30,7 @@ const path = require('path');
 const fs = require('fs');
 const macros = require('./macros'); // 0.6.0 quick macros for the palette
 const balance = require('./balance'); // 0.7.0 R-5 account balance under the palette
+const { Toast } = require('./toast'); // R-6 in-app fallback card
 
 const {
   PANEL,
@@ -107,7 +108,9 @@ class HudWindow {
     this._notifyTimer = null; // re-emits once the 15s glow expires
     this._macros = macros.loadMacros(this._macroLoadFile()); // 0.6.0 quick macros
     this._status = { active: 0 }; // 0.6.0 running-turn indicator (status ring)
-    this._pending = { active: false, sessionId: null }; // R-6 waiting-for-approval
+    this._pending = { active: false, sessionId: null, detail: '', count: 0 }; // R-6 waiting-for-approval
+    this._lastPendingToastAt = 0;
+    this._toast = null; // R-6 in-app fallback card
     this._balance = null; // 0.7.0 R-5 formatted text (null = unknown)
     this._balanceHint = ''; // 0.7.0 R-5: hint when no balance is configured
     this._balanceDetail = ''; // 0.8.0: 赠送/充值 breakdown for the toast
@@ -1429,32 +1432,77 @@ class HudWindow {
   }
 
   // 0.6.0: running-turn count pushed by the plugin (agent/status transitions).
+  // R-6 (0.9.0): the payload also carries a short detail and the number of open
+  // approvals/questions so the toast can say what is waiting.
   setPending(data) {
     const active = !!(data && data.active === true);
     const sessionId = (data && data.sessionId) || null;
-    const changed = active !== this._pending.active;
-    this._pending = { active, sessionId };
-    this._log('pending: ' + (active ? 'awaiting human' : 'cleared'));
-    if (changed && active && this.state && this.state.mode !== 'panel') {
-      try {
-        this._notifyPendingToast();
-      } catch (err) {
-        this._log('pending toast failed: ' + (err && err.message));
+    const detail = data && typeof data.detail === 'string' ? data.detail : '';
+    const count = data && Number.isFinite(Number(data.count)) ? Math.max(0, Number(data.count)) : 0;
+    const prev = this._pending;
+    const changed = active !== prev.active;
+    const grew = active && prev.active && count > (prev.count || 0);
+    this._pending = { active, sessionId, detail, count };
+    this._log('pending: ' + (active ? `awaiting human (count=${count}${detail ? ', ' + detail : ''})` : 'cleared'));
+    if (active && (changed || grew)) {
+      const now = Date.now();
+      const due = changed || now - this._lastPendingToastAt >= PENDING_TOAST_COOLDOWN_MS;
+      if (due) {
+        try {
+          if (this._notifyPendingToast(detail, count)) this._lastPendingToastAt = now;
+        } catch (err) {
+          this._log('pending toast failed: ' + (err && err.message));
+        }
+      } else {
+        this._log(`pending toast throttled (${now - this._lastPendingToastAt} ms since last)`);
       }
     }
     this._emitState();
   }
 
-  _notifyPendingToast() {
+  // Only pop when the user cannot already see the amber band.
+  _pendingToastSuppressed() {
+    if (process.env.DSH_HUD_NO_TOAST === '1') return 'disabled by env';
+    if (this.state && this.state.mode === 'panel') return 'panel is open';
+    try {
+      if (this.win && typeof this.win.isFocused === 'function' && this.win.isFocused()) return 'hud is focused';
+    } catch {
+      /* window already gone */
+    }
+    return null;
+  }
+
+  _notifyPendingToast(detail, count) {
+    const reason = this._pendingToastSuppressed();
+    if (reason) {
+      this._log(`pending toast skipped (${reason})`);
+      return false;
+    }
+    const extra = count > 1 ? `（共 ${count} 个待确认）` : '';
+    const body = (detail || '有操作在等待你的确认') + extra + '，点这里打开面板。';
     const { Notification } = require('electron');
-    if (!Notification || !Notification.isSupported()) return;
-    const n = new Notification({
-      title: 'DSH 助手 · 待确认',
-      body: '有操作在等待你的确认，点这里打开面板。',
-    });
-    n.on('click', () => this.showPanel());
-    n.show();
-    this._log('pending toast shown');
+    if (Notification && typeof Notification.isSupported === 'function' && Notification.isSupported()) {
+      const n = new Notification({ title: 'DSH 助手 · 待确认', body });
+      n.on('click', () => this.showPanel());
+      n.show();
+      this._log(`pending toast shown (count=${count}${detail ? ', ' + detail : ''})`);
+      return true;
+    }
+    // Some portable installs have no AppUserModelID for WinRT; fall back to the
+    // in-app card so the reminder is never silently lost.
+    return this._notifyPendingCard(body, count);
+  }
+
+  _notifyPendingCard(body, count) {
+    try {
+      if (!this._toast) this._toast = new Toast({ log: (m) => this._log(m) });
+      this._toast.show({ title: 'DSH 助手 · 待确认', body, onOpen: () => this.showPanel() });
+      this._log(`pending toast shown (in-app card, count=${count})`);
+      return true;
+    } catch (err) {
+      this._log('pending toast failed: ' + (err && err.message));
+      return false;
+    }
   }
 
   setStatus(data) {
@@ -2136,6 +2184,14 @@ class HudWindow {
   // to keep a future "close then reopen" (or a second window) from registering
   // duplicate handlers — one click moving the window twice.
   destroy() {
+    if (this._toast) {
+      try {
+        this._toast.destroy();
+      } catch {
+        /* already gone */
+      }
+      this._toast = null;
+    }
     this._endEdgeResize(true);
     if (this.web) {
       this.web.destroy();
@@ -2198,6 +2254,8 @@ module.exports = HudWindow;
 // Reveal handshake: how long to wait for the renderer's paint ack before
 // showing the window anyway (a dropped ack must never leave it invisible).
 const REVEAL_FALLBACK_MS = 160;
+// R-6: while one approval is already open, remind at most this often.
+const PENDING_TOAST_COOLDOWN_MS = 30_000;
 // P-19: a long-lived watcher streams the foreground process name; the badge
 // only clears on two consecutive DSH samples. FOCUS_FRESH_MS bounds how old a
 // sample may be before it is ignored for the "was DSH in front?" decision.

@@ -65,7 +65,7 @@ ImageDraw.Draw(mask).rounded_rectangle([0,0,banner.size[0]-1,banner.size[1]-1],r
 p.paste(banner,(60,96),mask)
 d.text((W//2,790),'DSH HUD',font=F['small'],fill=ACCENT,anchor='ma')
 d.text((W//2,838),'使用引导与功能详解',font=F['cover'],fill=INK,anchor='ma')
-d.text((W//2,928),'Windows 桌面常驻胶囊 · 0.8.0 · 2026-12-05',font=F['body'],fill=MUTED,anchor='ma')
+d.text((W//2,928),'Windows 桌面常驻胶囊 · 0.8.1 · 2026-12-05',font=F['body'],fill=MUTED,anchor='ma')
 y=1000
 for t in ['一个鲸鱼胶囊停在桌面，点开就是完整 DSH Web UI，不用切浏览器。',
           '运行中蓝带、等你审批琥珀带、完成红点 —— 状态一眼可见。',

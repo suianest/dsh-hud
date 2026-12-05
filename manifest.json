@@ -1,9 +1,9 @@
 {
-  "version": "0.8.0",
-  "notes": "",
+  "version": "0.8.1",
+  "notes": "R-6 待确认提醒 + 宏管理细节修复",
   "appAsar": {
-    "url": "https://github.com/suianest/dsh-hud/releases/download/v0.8.0/app.asar",
-    "sha256": "48e9595dd65afc761e25a32d0e5f57e00ef03a2181a64d824678e61083c81fc5",
-    "size": 585596
+    "url": "https://github.com/suianest/dsh-hud/releases/download/v0.8.1/app.asar",
+    "sha256": "81cebe119e7e153f5b2991098f791975415a2630de5d36a2c6fbb986bf4454b2",
+    "size": 594802
   }
 }

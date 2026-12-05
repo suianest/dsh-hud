@@ -47,9 +47,9 @@ test('approval: an ask opens the wait and a decision closes it', () => {
   const asked = h.handlers.get('approval/asked');
   const decided = h.handlers.get('approval/decided');
   asked({ id: 'a1', toolName: 'shell' });
-  assert.deepEqual(h.sent, [{ action: 'pending', data: { active: true, count: 1, at: h.sent[0].data.at } }]);
+  assert.deepEqual(h.sent, [{ action: 'pending', data: { active: true, count: 1, detail: '工具 shell 等待确认', at: h.sent[0].data.at } }]);
   decided({ id: 'a1', outcome: 'allow' });
-  assert.deepEqual(h.sent[1], { action: 'pending', data: { active: false, count: 0, at: h.sent[1].data.at } });
+  assert.deepEqual(h.sent[1], { action: 'pending', data: { active: false, count: 0, detail: '', at: h.sent[1].data.at } });
   assert.equal(h.logs[0], 'approval asked: shell');
 });
 
@@ -142,14 +142,13 @@ test('approval: a decision for an unseen request stays quiet', () => {
   assert.deepEqual(h.sent, []);
 });
 
-test('approval: the waterfall request opens the wait and passes through', () => {
+test('approval: an auto-allowed waterfall request does not open the wait', () => {
   const h = harness();
   let passed = 0;
-  h.handlers.get('approval/request')({ agent: 'a', callId: 'c1', toolName: 'shell' }, () => { passed += 1; });
+  h.handlers.get('approval/request')({ agent: 'a', callId: 'c1', toolName: 'read_file' }, () => { passed += 1; });
   assert.equal(passed, 1);
-  assert.equal(h.sent[0].data.active, true);
-  assert.equal(h.sent[0].data.count, 1);
-  assert.equal(h.logs[0], 'approval requested: shell');
+  assert.deepEqual(h.sent, [], 'auto-allowed calls must not light the amber band');
+  assert.equal(h.logs[0], 'approval requested: read_file');
 });
 
 test('approval: waterfall and durable record of one call count once', () => {
@@ -159,10 +158,10 @@ test('approval: waterfall and durable record of one call count once', () => {
     { header: { id: 's1' } },
     { type: 'approval/asked', data: { id: 'a1', callId: 'c1', toolName: 'shell' } },
   );
-  assert.equal(h.sent[1].data.count, 1);
+  assert.equal(h.sent[0].data.count, 1);
   h.handlers.get('session/event')({ header: { id: 's1' } }, { type: 'approval/decided', data: { id: 'a1' } });
-  assert.equal(h.sent[2].data.active, false);
-  assert.equal(h.sent[2].data.count, 0);
+  assert.equal(h.sent[1].data.active, false);
+  assert.equal(h.sent[1].data.count, 0);
 });
 
 test('approval: the waterfall question source is pass-through only', () => {

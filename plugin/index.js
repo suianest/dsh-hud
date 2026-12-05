@@ -817,6 +817,7 @@ export function installApprovalWatch({ ctx, sendControl, log = () => {} } = {}) 
   // a different field (callId vs id). Tokens let us dedupe without losing the
   // "still waiting" state.
   const approvals = new Set();
+  const labels = new Map(); // approval id / request key / callId -> short human label
   const questions = new Set();
   const requestTokens = new Set();
   const callIdOfApproval = new Map();
@@ -824,7 +825,7 @@ export function installApprovalWatch({ ctx, sendControl, log = () => {} } = {}) 
   const countOpen = () => {
     const union = new Set(approvals);
     for (const id of snapshotOpen) union.add(id);
-    return union.size + questions.size + requestTokens.size;
+    return union.size + questions.size;
   };
   const snapshotOpen = new Set();
   const snapshotState = new Map();
@@ -833,7 +834,8 @@ export function installApprovalWatch({ ctx, sendControl, log = () => {} } = {}) 
     if (disposed) return;
     const count = countOpen();
     try {
-      sendControl('pending', { active: count > 0, count, at: Date.now() });
+      const detail = labels.size > 0 ? String([...labels.values()][0] || '') : '';
+      sendControl('pending', { active: count > 0, count, detail, at: Date.now() });
       log('approval: open=' + count + (why ? ' (' + why + ')' : ''));
     } catch (err) {
       log('approval write failed: ' + (err && err.message));
@@ -867,11 +869,14 @@ export function installApprovalWatch({ ctx, sendControl, log = () => {} } = {}) 
     const id = String(req && req.id ? req.id : 'unknown');
     if (approvals.has(id)) return;
     approvals.add(id);
+    labels.set(id, '工具 ' + (req && req.toolName ? req.toolName : 'shell') + ' 等待确认');
     log('approval asked: ' + (req && req.toolName ? req.toolName : '-'));
     publish('asked');
   };
   const onDecided = (req) => {
-    if (approvals.delete(String(req && req.id ? req.id : 'unknown'))) publish('decided');
+    const id = String(req && req.id ? req.id : 'unknown');
+    labels.delete(id);
+    if (approvals.delete(id)) publish('decided');
   };
   const offAsked = ctx.on('approval/asked', onAsked);
   const offDecided = ctx.on('approval/decided', onDecided);
@@ -880,14 +885,18 @@ export function installApprovalWatch({ ctx, sendControl, log = () => {} } = {}) 
   // and only fire in the host that owns the agent. Must always call next() or
   // the approval/question never resolves. Counting here keeps the amber band
   // correct when the session feed is not delivered to this plugin context.
+  // IMPORTANT: the waterfall fires for *every* tool call that goes through the
+  // policy gate, including ones auto-allowed without asking the user. Counting
+  // it made plain read-only tools flash the amber band / toast. Only the
+  // durable `approval/asked` (or a question actually waiting) counts as waiting.
+  const requestSeen = new Set();
   const onApprovalRequest = (request, next) => {
     try {
       if (!disposed && request) {
         const key = 'c:' + String(request.callId || request.id || 'unknown');
-        if (!requestTokens.has(key)) {
-          requestTokens.add(key);
+        if (!requestSeen.has(key)) {
+          requestSeen.add(key);
           log('approval requested: ' + (request.toolName || '-'));
-          publish('request');
         }
       }
     } catch (err) {
@@ -916,6 +925,7 @@ export function installApprovalWatch({ ctx, sendControl, log = () => {} } = {}) 
       const id = String(data.id || 'unknown');
       if (approvals.has(id)) return;
       approvals.add(id);
+      labels.set(id, '工具 ' + (data.toolName || 'shell') + ' 等待确认');
       if (data.callId) {
         const callId = String(data.callId);
         callIdOfApproval.set(id, callId);
@@ -931,6 +941,8 @@ export function installApprovalWatch({ ctx, sendControl, log = () => {} } = {}) 
       const callId = callIdOfApproval.get(id);
       callIdOfApproval.delete(id);
       const hadId = approvals.delete(id);
+      labels.delete(id);
+      if (callId !== undefined) labels.delete('c:' + callId);
       const hadCall = callId !== undefined ? requestTokens.delete('c:' + callId) : false;
       if (hadId || hadCall) publish('decided');
       return;
@@ -939,6 +951,7 @@ export function installApprovalWatch({ ctx, sendControl, log = () => {} } = {}) 
       const name = String(data.name || '');
       if (ASK_TOOL_NAMES.has(name)) {
         questions.add(String(data.callId || 'unknown'));
+        labels.set(String(data.callId || 'unknown'), '有提问在等待你回答');
         log('question asked: ' + name);
         publish('question');
       }
@@ -948,6 +961,7 @@ export function installApprovalWatch({ ctx, sendControl, log = () => {} } = {}) 
       const message = data.message || {};
       const id = String(message.callId || message.toolCallId || data.callId || 'unknown');
       if (ASK_TOOL_NAMES.has(String(message.name || '')) || questions.has(id)) {
+        labels.delete(id);
         if (questions.delete(id)) publish('answered');
       }
       return;
@@ -959,7 +973,9 @@ export function installApprovalWatch({ ctx, sendControl, log = () => {} } = {}) 
       approvals.clear();
       questions.clear();
       requestTokens.clear();
+      requestSeen.clear();
       callIdOfApproval.clear();
+      labels.clear();
       publish('turn ' + (event.type === 'turn/start' ? 'start' : 'end'));
     }
   };

@@ -98,6 +98,7 @@ class MockBrowserWindow extends EventEmitter {
     this.visible = false;
     this.destroyed = false;
     this.focusCalls = 0;
+    this.focusedFlag = false;
     this.hideCalls = 0;
     this.showCalls = 0;
     this.showInactiveCalls = 0;
@@ -121,6 +122,11 @@ class MockBrowserWindow extends EventEmitter {
   loadFile(file) {
     this.loadedFile = file;
     return this.webContents.loadFile(file);
+  }
+
+  loadURL(url) {
+    this.loadedUrl = url;
+    return this.webContents.loadURL(url);
   }
 
   setContentSize(width, height) {
@@ -174,6 +180,11 @@ class MockBrowserWindow extends EventEmitter {
 
   focus() {
     this.focusCalls += 1;
+    this.focusedFlag = true;
+  }
+
+  isFocused() {
+    return !!this.focusedFlag;
   }
 
   isVisible() {
@@ -329,6 +340,39 @@ function createMockElectron(overrides = {}) {
   };
   const clipboardMock = { writeText: (t) => { clipboardText.push(t); } };
 
+  // R-6: main-process notifications are captured instead of shown.
+  const notifications = [];
+  class Notification {
+    constructor(options) {
+      this.options = options || {};
+      this.handlers = {};
+      this.shown = false;
+      notifications.push(this);
+    }
+
+    on(event, fn) {
+      (this.handlers[event] = this.handlers[event] || []).push(fn);
+      return this;
+    }
+
+    show() {
+      this.shown = true;
+    }
+
+    close() {
+      this.closed = true;
+    }
+
+    emit(event) {
+      for (const fn of this.handlers[event] || []) fn();
+      return this;
+    }
+
+    static isSupported() {
+      return true;
+    }
+  }
+
   const state = {
     userData,
     displays,
@@ -358,6 +402,8 @@ function createMockElectron(overrides = {}) {
     Menu: menu,
     shell: shellMock,
     clipboard: clipboardMock,
+    Notification,
+    _notifications: notifications,
     _openedExternally: openedExternally,
     _clipboardText: clipboardText,
     nativeImage: {

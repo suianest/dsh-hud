@@ -404,10 +404,28 @@
   }
   if (macroClose) macroClose.addEventListener('click', () => hud.macroHide());
   if (macroNew) macroNew.addEventListener('click', onMacroNewClick);
+  // Delete is destructive: first click arms a confirmation, second click
+  // within 3 s deletes. Any other action disarms it.
+  let macroDeleteArmedUntil = 0;
+  let macroDeleteTimer = null;
+  function disarmMacroDelete() {
+    macroDeleteArmedUntil = 0;
+    if (macroDeleteTimer) { clearTimeout(macroDeleteTimer); macroDeleteTimer = null; }
+    if (macroDelete) macroDelete.textContent = '删除';
+  }
   if (macroDelete) {
     macroDelete.addEventListener('click', () => {
       if (!macroEditingCustom || !macroEditingId) return;
-      hud.macroDelete(macroEditingId);
+      if (Date.now() > macroDeleteArmedUntil) {
+        macroDeleteArmedUntil = Date.now() + 3000;
+        macroDelete.textContent = '确认删除';
+        setMacroMsg('再点一次删除「' + (macroLabel ? macroLabel.value.trim() : '') + '」，3 秒后取消');
+        macroDeleteTimer = setTimeout(() => { disarmMacroDelete(); setMacroMsg(''); }, 3000);
+        return;
+      }
+      disarmMacroDelete();
+      const id = macroEditingId;
+      hud.macroDelete(id);
       fillMacroForm(null);
       setMacroMsg('已删除');
     });
@@ -426,7 +444,14 @@
   hud.onMacroSaved((payload) => {
     if (!payload) return;
     if (payload.ok) {
-      fillMacroForm(null);
+      disarmMacroDelete();
+      if (payload.id) {
+        const saved = macroUser.find((m) => m.id === payload.id);
+        if (saved) fillMacroForm(saved, true, { keepMsg: true });
+        else if (!payload.deleted) fillMacroForm(null);
+      } else {
+        fillMacroForm(null);
+      }
       setMacroMsg(payload.deleted ? '已删除' : (payload.updated ? '已更新' : '已保存'));
     } else {
       setMacroMsg(payload.message || '保存失败');
