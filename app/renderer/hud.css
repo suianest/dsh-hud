@@ -598,3 +598,9 @@ html[data-hud-theme="light"] .macro-row { background: rgba(20, 30, 60, 0.05); }
 html[data-hud-theme="light"] .macro-row .name { color: #1a2440; }
 html[data-hud-theme="light"] .macro-input, html[data-hud-theme="light"] .macro-text { background: #fff; color: #1a2440; }
 html[data-hud-theme="light"] .macro-btn { color: #24304f; }
+
+/* 模式切换首帧禁用过渡，避免补间出旧画面 */
+body.no-motion *, body.no-motion *::before, body.no-motion *::after {
+  transition: none !important;
+  animation: none !important;
+}

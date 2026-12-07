@@ -121,8 +121,12 @@ test('capsule click expands to the 520x720 panel; panel is positioned above caps
   assert.deepEqual(win.getContentSize(), [520, 720]);
   // capsule x=1600 -> panel clamped to 1920-520-8=1392; y=936-836=100.
   assert.deepEqual(win.getPosition(), [1392, 280]);
-  assert.equal(win.showCalls, 1);
-  assert.equal(win.focusCalls, 1, 'panel expand focuses the window');
+  assert.equal(win.visible, true, 'expand shows the window immediately');
+  assert.equal(win.opacity, 0, 'expand stays fully transparent until the first panel frame is painted');
+  ctx.mock.ipcMain.emit('hud:painted', {});
+  assert.equal(win.opacity, 1, 'opacity restored after the renderer acks the panel frame');
+  assert.equal(win.visible, true, 'shown once the renderer acks the panel frame');
+  assert.equal(win.focusCalls, 1, 'panel expand focuses the window after the paint handshake');
   assert.equal(hud.web.attached, true, 'web view attached in panel mode');
   assert.deepEqual(hud.web.view.bounds, { x: 14, y: 60, width: 492, height: 646 }, 'initial web-host estimate');
 
@@ -1212,6 +1216,34 @@ test('R-6: no WinRT notifications on this install -> an in-app card is shown ins
   assert.ok(String(toastWin.loadedUrl).startsWith('data:text/html'), 'card is a data: URL');
   assert.match(decodeURIComponent(toastWin.loadedUrl), /工具 shell 等待确认/);
   assert.equal(ctx.mock._notifications.length, 0, 'no native notification attempted');
+});
+
+test('R-7: askSelection pastes the built prompt into the composer', async () => {
+  const ctx = setup({ discovery: freshDiscovery() });
+  const { hud } = boot(ctx);
+  hud.showPanel(); // panel mode -> clipboard path, no keystroke simulation
+  ctx.mock._clipboardText.push('这段是选中的文字');
+  const ok = await hud.askSelection();
+  assert.equal(ok, true);
+  const clip = ctx.mock._clipboardText[ctx.mock._clipboardText.length - 1];
+  assert.match(clip, /请解释下面这段内容/);
+  assert.match(clip, /这段是选中的文字/);
+  await new Promise((r) => setTimeout(r, 450));
+  const wc = hud.web && hud.web.view && hud.web.view.webContents;
+  assert.equal(wc.pasted, 1, 'the prompt is pasted into the composer');
+});
+
+test('R-7: askSelection with an empty selection shows a card and pastes nothing', async () => {
+  const ctx = setup({ discovery: freshDiscovery() });
+  const { hud } = boot(ctx);
+  hud.showPanel();
+  ctx.mock._clipboardText.length = 0;
+  const before = ctx.mock._state.windows.length;
+  const ok = await hud.askSelection();
+  assert.equal(ok, false);
+  assert.equal(ctx.mock._state.windows.length, before + 1, 'a hint card is created');
+  const wc = hud.web && hud.web.view && hud.web.view.webContents;
+  assert.equal(wc.pasted, 0);
 });
 
 test('0.6.0: a running agent lights the status ring; idle clears it', () => {

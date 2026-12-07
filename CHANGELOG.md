@@ -9,6 +9,28 @@
 - 插件（`plugin/package.json`）独立版本，改协议时双方 `protocolVersion` 必须对齐；
 - 每个版本的条目在发版前写好，正文直接复制进 GitHub Release。
 
+## [App 0.9.2] - 2026-12-07
+
+### Added
+- 选中即问（R-7，两步法）：在任意应用里 `Ctrl+C` 复制，按 `Ctrl+Alt+Q`，面板打开并预填「请解释下面这段内容…」。
+  - 支持所有可复制的文本（网页、微信、VS Code、PDF、Office）。
+  - 剪贴板兜底：本地 UIA 取词与插件 IPC 取词都失败时，直接读取剪贴板；结束后恢复原剪贴板内容。
+
+### Changed
+- 展开面板不再有位移/缩放动画：先隐藏窗口、改尺寸、等渲染层首帧后再显示，避免旧胶囊画面被合成一帧。
+- 模式切换帧禁用全部 transition/animation（`body.no-motion`），减少合成层残留。
+
+### Fixed
+- 热键触发时 Ctrl/Alt 尚未释放会导致 `SendKeys ^c` 变成 Ctrl+Alt+C：现在先抬起修饰键、等待 120 ms 再复制。
+- 插件 IPC 取词漏解构 `readSelectionViaIpc` 导致永远回退到空结果。
+
+### Docs
+- README：新增「选中即问（两步）」用法与「已知限制」（一步直读受 UIA/权限限制；拖边改尺寸不持久化）。
+- `docs/dsh-hud-guide.pdf`：第 8 页操作速查新增「选中即问（两步）」一行，共 10 页。
+
+### Tests
+- 全量 186/186；新增 `selection.test.cjs`，覆盖修饰键释放、剪贴板兜底与超时。
+
 ## [App 0.8.1] - 2026-12-05
 
 ### Added
@@ -353,7 +375,10 @@
 ### Fixed
 - **胶囊展开/收起时闪一帧错位内容**：窗口先 resize、renderer 后重绘，旧布局在新尺寸里露了一帧（用户 2026-11-16 报「图标先在左上角位移一帧」）。改为切换前 `setOpacity(0)`，renderer 画完新一帧回 `hud:painted` 再显示，160 ms 定时兜底；顺带补了 2 个单测。
 
-## [Unreleased] - 0.5.0
+## [Unreleased]
+
+### Added
+- R-7 选中即问（MVP）：`Ctrl+Alt+Q` 抓取前台应用选中文字 → 打开面板并在输入框预填「请解释下面这段内容："""…"""」；面板已在前台时直接取剪贴板，不模拟按键。 - 0.5.0
 ### Fixed
 - **应用内更新此前在真机上从未成功**：`app/updater.cjs` 在 `ELECTRON_RUN_AS_NODE=1` 下被 Electron 的 fs shim 拦截，替换 `app.asar` 报 `ENOENT ... not found in app.asar`；改为文件顶部 `process.noAsar = true`。
 - **更新后窗口不回来**：helper 把 `ELECTRON_RUN_AS_NODE=1` 继承给重启进程，新实例以纯 Node 启动、无窗口即退出；relaunch 前复制的 env 中删除该变量。

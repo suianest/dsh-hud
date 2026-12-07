@@ -338,7 +338,10 @@ function createMockElectron(overrides = {}) {
       return Promise.resolve();
     },
   };
-  const clipboardMock = { writeText: (t) => { clipboardText.push(t); } };
+  const clipboardMock = {
+    writeText: (t) => { clipboardText.push(String(t)); },
+    readText: () => (clipboardText.length ? clipboardText[clipboardText.length - 1] : ''),
+  };
 
   // R-6: main-process notifications are captured instead of shown.
   const notifications = [];

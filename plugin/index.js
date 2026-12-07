@@ -48,6 +48,38 @@ import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { spawn, spawnSync } from 'node:child_process';
+
+const SELECTION_PS = [
+  '$ErrorActionPreference = "Stop"',
+  '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+  'Add-Type -AssemblyName UIAutomationClient',
+  'Add-Type -AssemblyName UIAutomationTypes',
+  '$f = [System.Windows.Automation.AutomationElement]::FocusedElement',
+  'if (-not $f) { Write-Output ""; exit 0 }',
+  '$p = $f.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)',
+  '$r = $p.GetSelection()',
+  'if (-not $r -or $r.Length -eq 0) { Write-Output ""; exit 0 }',
+  'Write-Output $r[0].GetText(-1)',
+].join("; ");
+
+function captureSelectionText() {
+  return new Promise((resolve, reject) => {
+    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', SELECTION_PS], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    let err = '';
+    const timer = setTimeout(() => { try { child.kill(); } catch {} reject(new Error('uia timeout')); }, 4000);
+    child.stdout.on('data', (d) => { out += d.toString('utf8'); });
+    child.stderr.on('data', (d) => { err += d.toString('utf8'); });
+    child.on('error', (e) => { clearTimeout(timer); reject(e); });
+    child.on('exit', (code) => {
+      clearTimeout(timer);
+      if (code !== 0) return reject(new Error('uia exit ' + code + (err ? ': ' + err.trim().slice(0, 200) : '')));
+      const text = out.replace(/\r/g, '').replace(/\n$/, '');
+      if (!text.trim()) return reject(new Error('uia empty'));
+      resolve(text);
+    });
+  });
+}
 import os from 'node:os';
 import zlib from 'node:zlib';
 import path from 'node:path';
@@ -2679,7 +2711,9 @@ const PROTOCOL_VERSION = 1;
       }
       markHandled(req.id);
       ipcBusy = true;
-      const task = req.action === 'autostart'
+      const task = req.action === 'selection'
+        ? captureSelectionText().then((text) => ({ ok: true, out: text })).catch((err) => ({ ok: false, out: String(err?.message ?? err) }))
+        : req.action === 'autostart'
         ? applyAutostart(Boolean(req.enabled)).then((file) => ({ ok: true, out: 'autostart ' + (req.enabled ? 'on' : 'off') + ' ' + file }))
         : req.action === 'balance'
           ? balanceWatch.refresh()

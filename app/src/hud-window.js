@@ -24,13 +24,14 @@
 //     shell's #web-host region; detached in capsule mode, re-attached in panel
 // ---------------------------------------------------------------------------
 
-const { app, BrowserWindow, ipcMain, nativeTheme, screen, Menu, shell, clipboard } = require('electron');
+const { app, BrowserWindow, ipcMain, nativeTheme, screen, Menu, shell, clipboard, globalShortcut } = require('electron');
 const { execFileSync, spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const macros = require('./macros'); // 0.6.0 quick macros for the palette
 const balance = require('./balance'); // 0.7.0 R-5 account balance under the palette
 const { Toast } = require('./toast'); // R-6 in-app fallback card
+const { captureSelection, buildAskPrompt, readSelectionViaIpc } = require('./selection'); // R-7 picked-text hotkey
 
 const {
   PANEL,
@@ -207,7 +208,97 @@ class HudWindow {
     if (ok) {
       console.log(`[hud] 全局热键已注册: ${this.hotkey.accelerator}（切换胶囊/面板）`);
     }
+    // R-7: 选中即问（默认 Ctrl+Alt+Q，可用 DSH_HUD_SELECTION_HOTKEY 覆盖）。
+    this.selectionHotkey = null;
+    const selAccel = String(process.env.DSH_HUD_SELECTION_HOTKEY || 'Control+Alt+Q').trim();
+    if (selAccel) {
+      try {
+        const okSel = globalShortcut.register(selAccel, () => { void this.askSelection(); });
+        if (okSel) this.selectionHotkey = selAccel;
+        this._log(`selection hotkey: ${selAccel} register=${okSel ? 'ok' : 'failed'} (globalShortcut.isRegistered=${globalShortcut.isRegistered(selAccel)})`);
+      } catch (err) {
+        this._log(`selection hotkey: ${selAccel} exception ${err && err.message}`);
+      }
+    }
     return ok;
+  }
+
+  // R-7: 抓前台应用的选中文字，写进剪贴板并粘到面板输入框。
+  // 面板本身在前台时不模拟 Ctrl+C（那会复制到我们自己的 UI），直接用剪贴板。
+  async askSelection() {
+    this._log('selection: hotkey fired');
+    let text = '';
+    try {
+      const mine = this.win && !this.win.isDestroyed() && this.win.isFocused();
+      if (mine || this.mode === 'panel') {
+        const raw = clipboard.readText();
+        const v = raw && typeof raw.then === 'function' ? await raw : raw;
+        this._log(`selection: clipboard branch (type ${typeof raw})`);
+        text = String(v || '');
+      } else {
+        let res = await captureSelection();
+        if (!res.ok) {
+          this._log(`selection: capture failed (${res.reason})`);
+          const viaIpc = await readSelectionViaIpc({ ipcDir: this._ipcDir() });
+          if (viaIpc.ok) {
+            text = viaIpc.text;
+            res = viaIpc;
+            this._log('selection: captured via ipc');
+          } else {
+            this._log(`selection: ipc capture failed (${viaIpc.reason})`);
+            // 兜底：用户可能已经手动 Ctrl+C。读剪贴板（排除我们自己的哨兵）。
+            try {
+              const raw2 = clipboard.readText();
+              const v2 = raw2 && typeof raw2.then === 'function' ? await raw2 : raw2;
+              const s2 = String(v2 || '');
+              if (s2 && !/^__dsh_hud_sel__/.test(s2)) {
+                text = s2;
+                this._log(`selection: clipboard fallback len=${s2.length}`);
+              } else {
+                text = '';
+              }
+            } catch {
+              text = '';
+            }
+          }
+        } else {
+          text = res.text;
+        }
+      }
+    } catch (err) {
+      this._log(`selection: capture error ${err && err.message}`);
+    }
+    this._log(`selection: resolved type=${typeof text} len=${String(text || '').length}`);
+    text = String(text || '').trim();
+    if (!text) {
+      this._log('selection: nothing selected');
+      this._showCard('DSH 助手 · 选中即问', '没读到选中文字：先在其它应用里选中，再按热键。');
+      return false;
+    }
+    const prompt = buildAskPrompt(text);
+    try { clipboard.writeText(prompt); } catch { /* clipboard busy */ }
+    if (this.mode !== 'panel') this.showPanel({ focus: true });
+    const wc = this.web && this.web.view && this.web.view.webContents;
+    setTimeout(() => {
+      try {
+        if (!wc || (typeof wc.isDestroyed === 'function' && wc.isDestroyed())) return;
+        wc.focus();
+        wc.paste();
+        this._log(`selection: pasted ${text.length} chars`);
+      } catch (err) {
+        this._log(`selection: paste failed ${err && err.message}`);
+      }
+    }, 400);
+    return true;
+  }
+
+  _showCard(title, body) {
+    try {
+      if (!this._toast) this._toast = new Toast({ log: (m) => this._log(m) });
+      this._toast.show({ title, body, onOpen: () => this.showPanel() });
+    } catch (err) {
+      this._log(`card failed: ${err && err.message}`);
+    }
   }
 
   // ---- state machine ----
@@ -281,10 +372,20 @@ class HudWindow {
       this._emitState();
     }
     this._applyBounds(pos, this._panelSize());
-    this.win.show();
+    // 展开时窗口保持隐藏/零不透明，等 renderer 画出面板首帧（hud:painted）
+    // 再由 _reveal() 显示，避免旧胶囊布局在新几何下被合成一帧（2026-12-06 位移）。
+    this._revealFocusOnShow = wantFocus;
+    if (expanding) {
+      // 立即以 opacity 0 显示：让 DWM/合成器用新尺寸持续出新帧，
+      // 避免隐藏在 _reveal() 里 show() 时贴回旧快照（用户 2026-12-06 残影）。
+      try { this.win.showInactive(); } catch { /* not supported */ }
+      this._revealWasHidden = false;
+    } else {
+      this.win.show();
+    }
+    if (!expanding) this.win.focus();
     // 焦点策略(展开)：聚焦窗口；renderer 收到 state=panel 后上报 #web-host
     // 边界，主进程据此定位 WebContentsView。
-    this.win.focus();
     this._showWeb();
     // The view owns the composer: without this the window has OS focus but the
     // WebContentsView does not, so the first keystroke after a hotkey expand
@@ -326,11 +427,16 @@ class HudWindow {
     if (!this._revealPending) return;
     this._revealPending = false;
     if (this.win && !this.win.isDestroyed()) {
-      if (this._revealWasHidden) {
+      if (this._revealWasHidden || (typeof this.win.isVisible === 'function' && !this.win.isVisible())) {
         this._revealWasHidden = false;
         try { this.win.showInactive(); } catch { /* not supported */ }
       }
       try { this.win.setOpacity(1); } catch { /* not supported */ }
+      if (this.mode === 'panel' && this._revealFocusOnShow) {
+        this._revealFocusOnShow = false;
+        try { this.win.focus(); } catch { /* not supported */ }
+        try { if (this.web) this.web.focus(); } catch { /* not supported */ }
+      }
     }
   }
 
@@ -1334,7 +1440,7 @@ class HudWindow {
 
   // Why a completion should not glow right now ('' means "announce normally").
   _notifySilentReason() {
-    if (this.mode === 'panel' && this.win && !this.win.isDestroyed() && this.win.isVisible()) {
+    if (this.mode === 'panel') {
       return 'panel is open';
     }
     if (this._dshIsForeground()) return 'dsh in foreground';
@@ -1463,7 +1569,7 @@ class HudWindow {
   // Only pop when the user cannot already see the amber band.
   _pendingToastSuppressed() {
     if (process.env.DSH_HUD_NO_TOAST === '1') return 'disabled by env';
-    if (this.state && this.state.mode === 'panel') return 'panel is open';
+    if (this.mode === 'panel' || (this.state && this.state.mode === 'panel')) return 'panel is open';
     try {
       if (this.win && typeof this.win.isFocused === 'function' && this.win.isFocused()) return 'hud is focused';
     } catch {
@@ -2184,6 +2290,10 @@ class HudWindow {
   // to keep a future "close then reopen" (or a second window) from registering
   // duplicate handlers — one click moving the window twice.
   destroy() {
+    if (this.selectionHotkey) {
+      try { globalShortcut.unregister(this.selectionHotkey); } catch { /* gone */ }
+      this.selectionHotkey = null;
+    }
     if (this._toast) {
       try {
         this._toast.destroy();

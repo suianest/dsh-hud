@@ -68,6 +68,8 @@ const CANONICAL_FILES = [
   'scripts/focus-dsh.ps1',
   'scripts/launch-hud.cjs',
   'src/updater.js',
+  'src/selection.js',
+  'src/toast.js',
 ];
 
 function copyDir(src, dest) {

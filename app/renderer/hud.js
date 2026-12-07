@@ -93,15 +93,21 @@
     if (body.classList.contains(targetClass) && body.classList.contains('state-capsule') === (mode === 'capsule') && body.classList.contains('state-panel') === (mode === 'panel')) {
       return;
     }
+    // 切换模式的这一帧禁用所有 CSS 过渡/动画：panel-card 自带
+    // transform/opacity transition，会在切换时补间出一帧旧画面（2016-12-07 闪）。
+    body.classList.add('no-motion');
     body.classList.toggle('state-capsule', mode === 'capsule');
     body.classList.toggle('state-panel', mode === 'panel');
+    requestAnimationFrame(() => requestAnimationFrame(() => body.classList.remove('no-motion')));
     if (mode === 'panel') {
       // Measure BEFORE the expand animation applies its scale transform (t21 #3):
       // at this point #panel is displayed and laid out, but .anim-expand has not
       // been added yet, so getBoundingClientRect() returns the true layout rect.
       requestAnimationFrame(() => {
         reportWebBounds();
-        playExpand();
+        // 2026-12-07: 展开不再播放缩放动画——动画期间窗口是透明的，
+        // 卡片从胶囊尺寸放大的一两帧会被看成「残影/闪一下」。
+        panelCard.classList.remove('anim-expand', 'anim-collapse');
       });
     } else {
       panelCard.classList.remove('anim-expand', 'anim-collapse');

@@ -83,6 +83,7 @@ download the repository zip and point the plugin dialog at the unpacked folder i
 | Command palette | `⌘` button or `Ctrl+K` |
 | Open the DSH desktop window | palette → "Open DSH desktop window" |
 | Move / snap | drag the capsule (edges snap) |
+| Ask about selected text (two-step) | copy with `Ctrl+C` in any app, then `Ctrl+Alt+Q` |
 | Balance | palette → "Balance" (realtime) |
 | Macros | palette → any `Macro ·` item, or *Manage macros…* |
 | Quit | right-click the capsule → Quit |
@@ -367,6 +368,9 @@ node app/scripts/make-portable.js # 打包到 dist/win-unpacked + zip + 快捷�
 ---
 
 ### 已知限制
+- **拖边改尺寸不持久化**：Windows 无边框窗口的边缘拖拽会绕过 `resizable:false`，因此面板可被临时拉大；尺寸不写入配置，收起再展开会回到 520×720（按设计接受，不做限制）。
+- **选中即问默认两步法**：先在任意应用里 `Ctrl+C` 复制，再按 `Ctrl+Alt+Q`。一步直读（不复制直接按热键）受控件与权限限制：Chromium 网页不暴露 UIA TextPattern，提权窗口也会被 UIPI 拦截，故不作为默认能力宣传。
+
 
 - 必须带 `--no-sandbox` 启动（快捷方式 / 启动脚本已内置；直接双击 exe 会崩）。这是当前机器环境的限制，不是设计选择。
 - 双屏、跨 DPI（100% ↔ 150%）缩放尚未真机验证。

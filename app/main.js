@@ -165,6 +165,7 @@ if (!gotLock) {
 
     // Global hotkey (must be after 'ready'); capsule click remains available
     // even if the accelerator is taken by another app.
+    try { process.env.DSH_HUD_SEL_DIR = require('path').join(app.getPath('userData'), 'selection'); } catch { /* keep default */ }
     hud.setupHotkey();
 
     // control.json + stdin 控制桥（D3）：让 /dsh-hud 命令与 origin 变化能
