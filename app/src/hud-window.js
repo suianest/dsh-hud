@@ -32,6 +32,7 @@ const macros = require('./macros'); // 0.6.0 quick macros for the palette
 const balance = require('./balance'); // 0.7.0 R-5 account balance under the palette
 const { Toast } = require('./toast'); // R-6 in-app fallback card
 const { captureSelection, buildAskPrompt, readSelectionViaIpc } = require('./selection'); // R-7 picked-text hotkey
+const releaseNotes = require('./release-notes.json'); // 0.9.3 update announcement shipped with the asar
 
 const {
   PANEL,
@@ -117,6 +118,7 @@ class HudWindow {
     this._balanceDetail = ''; // 0.8.0: 赠送/充值 breakdown for the toast
     this._balanceCache = balance.createBalanceCache(); // 60s ttl
     this._macroManagerOpen = false; // 0.7.0 R-9 overlay state
+    this._whatsNewOpen = false; // 0.9.3 release-notes overlay
   }
 
   // True when transparent mode is active. DSH_HUD_OPAQUE=1 forces the opaque
@@ -727,7 +729,15 @@ class HudWindow {
     const updater = require('./updater');
     const current = app.getVersion();
     this._log('update: checking (current ' + current + ')');
-    const r = await updater.checkForUpdate({ current });
+    // Test-only override: point the updater at a local manifest so the
+    // "check update -> show notes" path can be exercised without a real
+    // release. Not documented in the user-facing guide; ignores when empty.
+    const manifestOverride = (process.env.DSH_HUD_MANIFEST_URL || '').trim();
+    if (manifestOverride) this._log('update: manifest override ' + manifestOverride);
+    const r = await updater.checkForUpdate({
+      current,
+      manifestUrl: manifestOverride || undefined,
+    });
     if (r.status === 'up-to-date') {
       this._log('update: up to date (' + current + ')');
       await dialog.showMessageBox(this.win, {
@@ -787,8 +797,57 @@ class HudWindow {
     app.quit();
   }
 
-  _openTokenWindow() {
-    try {
+  // 0.9.3: bundled release notes rendered as a read-only card in the panel.
+  _whatsNewPayload() {
+    const n = releaseNotes || {};
+    return {
+      version: n.version || '',
+      date: n.date || '',
+      url: n.url || '',
+      sections: Array.isArray(n.sections) ? n.sections : [],
+    };
+  }
+
+  _openWhatsNew() {
+    this._log('palette: whats-new (v' + ((releaseNotes && releaseNotes.version) || '?') + ')');
+    const reveal = () => {
+      if (!this.win || this.win.isDestroyed()) return;
+      // The embedded DSH page is a native WebContentsView stacked above the
+      // shell DOM; without detaching it the read-only card is rendered but
+      // invisible (the view paints over it). Same trick as the macro manager.
+      if (this.web) this.web.detach();
+      this._whatsNewOpen = true;
+      try {
+        this.win.webContents.send('hud:whats-new', this._whatsNewPayload());
+        this._log('whats-new: open');
+      } catch (err) {
+        this._log('whats-new: send failed: ' + (err && err.message));
+      }
+    };
+    if (this.mode !== 'panel') {
+      this.showPanel({ focus: true });
+      // Paint handshake keeps the panel hidden until the first frame lands;
+      // 260 ms covers the no-motion reveal plus IPC round-trip.
+      setTimeout(reveal, 260);
+      return;
+    }
+    reveal();
+  }
+
+  _closeWhatsNew() {
+    if (!this._whatsNewOpen) return;
+    this._whatsNewOpen = false;
+    if (this.win && !this.win.isDestroyed()) {
+      try { this.win.webContents.send('hud:whats-new-close'); } catch { /* gone */ }
+    }
+    if (this.web && this.mode === 'panel' && !this._macroManagerOpen) {
+      this.web.attach();
+      this.web.focus();
+    }
+    this._log('whats-new: closed');
+  }
+
+  _openTokenWindow() {    try {
       if (this._tokenWin && !this._tokenWin.isDestroyed()) {
         this._tokenWin.show();
         this._tokenWin.focus();
@@ -1803,7 +1862,7 @@ class HudWindow {
       if (alertPhase !== 'idle') payload.alert = { phase: alertPhase, unread: this._notify.unread };
       // 0.6.0: only present while turns are running, same shape-preserving rule.
       if (this._status.active > 0) payload.status = { active: this._status.active };
-      if (this._pending.active) payload.pending = { sessionId: this._pending.sessionId };
+      if (this._pending.active) payload.pending = { sessionId: this._pending.sessionId, count: this._pending.count || 0 };
       this.win.webContents.send('hud:state', payload);
     }
   }
@@ -2050,6 +2109,18 @@ class HudWindow {
     ipcMain.on('hud:macro-delete', this._onMacroDelete);
     ipcMain.on('hud:macro-hide', this._onMacroClose);
     ipcMain.on('hud:macro-refresh', this._onMacroRefresh);
+    this._onWhatsNewHide = () => this._closeWhatsNew();
+    ipcMain.on('hud:whats-new-hide', this._onWhatsNewHide);
+    this._onOpenExternal = (_e, payload) => {
+      const url = String((payload && payload.url) || '');
+      // Only https GitHub links: the overlay must never become an open-anything bridge.
+      if (!/^https:\/\/(www\.)?github\.com\//i.test(url)) {
+        this._log('whats-new: refused external url');
+        return;
+      }
+      shell.openExternal(url).catch((err) => this._log('whats-new: openExternal failed: ' + (err && err.message)));
+    };
+    ipcMain.on('hud:open-external', this._onOpenExternal);
   }
 
   // Re-apply the last reported #web-host rect (called after a drag so any
@@ -2070,6 +2141,7 @@ class HudWindow {
       this._closePalette();
       return;
     }
+    if (this._whatsNewOpen) this._closeWhatsNew();
     this._openPalette();
   }
 
@@ -2085,6 +2157,7 @@ class HudWindow {
       { id: 'open-dsh-panel', label: '打开 DSH 浮窗', run: () => this.showPanel() },
       { id: 'token-topup', label: 'Token 补充', run: () => this._openTokenWindow() },
       { id: 'check-update', label: '检查更新', run: () => this._checkUpdate().catch(() => {}) },
+      { id: 'whats-new', label: '更新公告 · v' + (releaseNotes.version || ''), run: () => this._openWhatsNew() },
       // 0.8.0 R-5: balance is no longer a footer line — it is an action.
       { id: 'balance', label: this._balanceLabel(), run: () => this._showBalance() },
       // 0.7.0 R-9: open the macro manager overlay (list/add/edit/delete).
@@ -2223,7 +2296,7 @@ class HudWindow {
     }
     // Re-attach the embedded view and give focus back to its input — unless
     // the macro manager is the overlay that still owns the detached view.
-    if (this.web && !this._macroManagerOpen) {
+    if (this.web && !this._macroManagerOpen && !this._whatsNewOpen) {
       this.web.attach();
       this.web.focus();
     }
@@ -2341,6 +2414,8 @@ class HudWindow {
       ['hud:macro-delete', this._onMacroDelete],
       ['hud:macro-hide', this._onMacroClose],
       ['hud:macro-refresh', this._onMacroRefresh],
+      ['hud:whats-new-hide', this._onWhatsNewHide],
+      ['hud:open-external', this._onOpenExternal],
     ];
     for (const [channel, fn] of ipcPairs) {
       if (fn) ipcMain.removeListener(channel, fn);

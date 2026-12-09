@@ -42,6 +42,15 @@
   const macroClose = document.getElementById('macro-close');
   const macroDelete = document.getElementById('macro-delete');
   const macroNew = document.getElementById('macro-new');
+  // 0.9.3: release notes overlay.
+  const whatsNew = document.getElementById('whats-new');
+  const wnTitle = document.getElementById('wn-title');
+  const wnMeta = document.getElementById('wn-meta');
+  const wnSections = document.getElementById('wn-sections');
+  const wnClose = document.getElementById('wn-close');
+  const wnLink = document.getElementById('wn-link');
+  const wnCopy = document.getElementById('wn-copy');
+  let whatsNewPayload = null;
   const capsuleIcon = document.getElementById('capsule-drag');
 
   function reportWebBounds() {
@@ -380,6 +389,55 @@
     setMacroMsg('');
   }
 
+  // 0.9.3: release notes overlay — read-only card fed by the bundled JSON.
+  function closeWhatsNew() {
+    if (whatsNew) whatsNew.hidden = true;
+    if (hud.whatsNewHide) hud.whatsNewHide();
+  }
+
+  function openWhatsNew(payload) {
+    whatsNewPayload = payload || null;
+    closeMacroManager();
+    closePalette();
+    if (!whatsNew) return;
+    const p = payload || {};
+    if (wnTitle) wnTitle.textContent = '更新公告 · v' + (p.version || '?');
+    if (wnMeta) wnMeta.textContent = p.date ? '发布于 ' + p.date : '';
+    if (wnSections) {
+      wnSections.textContent = '';
+      (p.sections || []).forEach((sec) => {
+        const h = document.createElement('h4');
+        h.textContent = sec.title || '';
+        wnSections.appendChild(h);
+        const ul = document.createElement('ul');
+        (sec.items || []).forEach((it) => {
+          const li = document.createElement('li');
+          li.textContent = it;
+          ul.appendChild(li);
+        });
+        wnSections.appendChild(ul);
+      });
+    }
+    if (wnLink) wnLink.setAttribute('href', p.url || '#');
+    whatsNew.hidden = false;
+  }
+
+  function copyWhatsNew() {
+    const p = whatsNewPayload;
+    if (!p) return;
+    const lines = ['DSH HUD v' + (p.version || '') + (p.date ? ' (' + p.date + ')' : '')];
+    (p.sections || []).forEach((sec) => {
+      lines.push('', '【' + (sec.title || '') + '】');
+      (sec.items || []).forEach((it) => lines.push('· ' + it));
+    });
+    const text = lines.join('\n');
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).catch(() => {});
+    }
+    if (wnCopy) wnCopy.textContent = '已复制';
+    setTimeout(() => { if (wnCopy) wnCopy.textContent = '复制更新内容'; }, 1500);
+  }
+
   // 新建 is the single create/save entry: empty form clears and focuses, a
   // filled form saves (updating the selected custom macro when one is open).
   function saveMacroFromForm() {
@@ -447,6 +505,23 @@
   }, true);
   hud.onMacroData((payload) => openMacroManager(payload));
   hud.onMacroClose(() => closeMacroManager());
+  hud.onWhatsNew((payload) => openWhatsNew(payload));
+  hud.onWhatsNewClose(() => { if (whatsNew) whatsNew.hidden = true; });
+  if (wnClose) wnClose.addEventListener('click', () => closeWhatsNew());
+  if (wnCopy) wnCopy.addEventListener('click', copyWhatsNew);
+  if (wnLink) {
+    wnLink.addEventListener('click', (e) => {
+      e.preventDefault();
+      const href = wnLink.getAttribute('href');
+      if (href && href !== '#' && hud.openExternal) hud.openExternal(href);
+    });
+  }
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || !whatsNew || whatsNew.hidden) return;
+    e.preventDefault();
+    e.stopPropagation();
+    closeWhatsNew();
+  }, true);
   hud.onMacroSaved((payload) => {
     if (!payload) return;
     if (payload.ok) {
@@ -607,6 +682,26 @@
     // R-6: an unresolved approval blocks the turn, so amber replaces blue while
     // anything is waiting for the user. Red glow still wins for a moment.
     applyStatusAttr(pending, running);
+    // R-8 角标：待确认数（琥珀，最高优先）→ 运行中会话数（蓝色，>1 才显示），
+    // 单个运行会话已有蓝带，再挂数字只会添噪音。
+    const countEl = document.getElementById('capsule-count');
+    if (countEl) {
+      const runningCount = (state && state.status && Number(state.status.active)) || 0;
+      const pendingCount = (state && state.pending && Number(state.pending.count)) || 0;
+      let n = 0;
+      let kind = '';
+      if (pendingCount > 0) {
+        n = pendingCount;
+        kind = 'pending';
+      } else if (runningCount > 1) {
+        n = runningCount;
+        kind = 'running';
+      }
+      countEl.hidden = !(n > 0);
+      countEl.textContent = n > 0 ? String(n) : '';
+      if (kind) countEl.dataset.kind = kind;
+      else delete countEl.dataset.kind;
+    }
     setMode(state.mode);
     body.classList.toggle('opaque', !!state.opaque);
     if (state.mode !== paintedMode) {

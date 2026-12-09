@@ -1130,9 +1130,9 @@ test('R-6: a blocked turn flags the capsule as waiting for a human', () => {
   const ctx = setup({ discovery: freshDiscovery() });
   const { hud, win } = boot(ctx);
 
-  hud.setPending({ active: true, sessionId: 's1' });
+  hud.setPending({ active: true, sessionId: 's1', count: 2 });
   let last = win.webContents.sent.filter((m) => m.channel === 'hud:state').pop();
-  assert.deepEqual(last && last.payload && last.payload.pending, { sessionId: 's1' }, 'pending reaches the renderer');
+  assert.deepEqual(last && last.payload && last.payload.pending, { sessionId: 's1', count: 2 }, 'pending reaches the renderer with its count (R-8 badge)');
 
   hud.setPending({ active: false, sessionId: 's1' });
   last = win.webContents.sent.filter((m) => m.channel === 'hud:state').pop();
@@ -1304,3 +1304,87 @@ test('2026-12-04: opening the macro manager closes the palette; closing the pale
   assert.equal(win.webContents.sent.some((m) => m.channel === 'hud:macro-data'), true, 'manager data sent');
 });
 
+test('0.9.3: the palette lists the bundled 更新公告 and opening it pushes the notes (2026-12-09)', () => {
+  const notes = JSON.parse(
+    fs.readFileSync(path.join(__dirname, '..', '..', '..', 'app', 'src', 'release-notes.json'), 'utf8')
+  );
+  const ctx = setup({ discovery: freshDiscovery() });
+  const { hud, win } = boot(ctx);
+  hud.showPanel();
+
+  hud._openPalette();
+  const openMsg = win.webContents.sent.filter((m) => m.channel === 'hud:palette-open').pop();
+  const items = (openMsg && openMsg.payload && openMsg.payload.items) || [];
+  const entry = items.find((it) => it.id === 'whats-new');
+  assert.ok(entry, 'palette has a whats-new item');
+  assert.equal(entry.label, '更新公告 · v' + notes.version, 'label carries the bundled version');
+
+  ctx.mock.ipcMain.emit('hud:palette-exec', {}, { id: 'whats-new' });
+  const pushed = win.webContents.sent.filter((m) => m.channel === 'hud:whats-new').pop();
+  assert.ok(pushed, 'main pushed the notes to the renderer');
+  assert.equal(pushed.payload.version, notes.version);
+  assert.ok(pushed.payload.sections.length >= 2, 'sections rendered');
+});
+
+test('0.9.3: the notes overlay only opens GitHub links, never arbitrary URLs (2026-12-09)', () => {
+  const ctx = setup({ discovery: freshDiscovery() });
+  boot(ctx);
+
+  ctx.mock.ipcMain.emit('hud:open-external', {}, { url: 'javascript:alert(1)' });
+  ctx.mock.ipcMain.emit('hud:open-external', {}, { url: 'file:///C:/Windows/System32/calc.exe' });
+  assert.equal(ctx.mock._openedExternally.length, 0, 'non-GitHub URLs are refused');
+
+  ctx.mock.ipcMain.emit('hud:open-external', {}, { url: 'https://github.com/suianest/dsh-hud/releases/tag/v0.9.3' });
+  assert.deepEqual(ctx.mock._openedExternally, ['https://github.com/suianest/dsh-hud/releases/tag/v0.9.3']);
+});
+
+
+
+test('0.9.3: opening 更新公告 detaches the native view and closing re-attaches it (2026-12-09)', () => {
+  const notes = JSON.parse(
+    fs.readFileSync(path.join(__dirname, '..', '..', '..', 'app', 'src', 'release-notes.json'), 'utf8')
+  );
+  const ctx = setup({ discovery: freshDiscovery() });
+  const { hud, win } = boot(ctx);
+  hud.showPanel();
+  assert.equal(hud.web.attached, true);
+
+  hud._openWhatsNew();
+  assert.equal(hud._whatsNewOpen, true, 'overlay state flagged');
+  assert.equal(hud.web.attached, false, 'native view detached so the DOM card is visible');
+  const msg = win.webContents.sent.filter((m) => m.channel === 'hud:whats-new').pop();
+  assert.ok(msg, 'notes payload pushed');
+  assert.equal(msg.payload.version, notes.version);
+
+  // Closing the palette while the card owns the detached view must not put
+  // the native page back on top of it.
+  hud._paletteOpen = true;
+  hud._closePalette();
+  assert.equal(hud.web.attached, false, 'palette close keeps the view detached');
+
+  ctx.mock.ipcMain.emit('hud:whats-new-hide');
+  assert.equal(hud._whatsNewOpen, false, 'hide clears the flag');
+  assert.equal(hud.web.attached, true, 'view re-attached after closing the card');
+  assert.ok(
+    win.webContents.sent.some((m) => m.channel === 'hud:whats-new-close'),
+    'renderer told to hide the card'
+  );
+  hud.destroy();
+});
+
+test('0.9.3: opening the palette while 更新公告 is open closes the card (2026-12-09)', () => {
+  const ctx = setup({ discovery: freshDiscovery() });
+  const { hud, win } = boot(ctx);
+  hud.showPanel();
+  hud._openWhatsNew();
+  assert.equal(hud._whatsNewOpen, true);
+
+  hud._togglePalette();
+  assert.equal(hud._whatsNewOpen, false, 'palette takes over');
+  assert.ok(
+    win.webContents.sent.some((m) => m.channel === 'hud:whats-new-close'),
+    'card closed before the palette opens'
+  );
+  assert.equal(hud._paletteOpen, true, 'palette opened');
+  hud.destroy();
+});

@@ -1,9 +1,9 @@
 {
-  "version": "0.9.2",
-  "notes": "",
+  "version": "0.9.3",
+  "notes": "• 更新公告：命令面板新增「更新公告 · v0.9.3」，打开只读卡片，逐条列出本版本改了什么；可一键复制全文。\n• 检查更新时直接显示新版本的更新要点，不用先升级再看。\n• 会话角标：胶囊右侧数字显示正在运行的会话数；有待确认时变为琥珀色并显示待确认数。\n• 命令面板里「更新公告」与「检查更新」相邻，查找路径更短。",
   "appAsar": {
-    "url": "https://github.com/suianest/dsh-hud/releases/download/v0.9.2/app.asar",
-    "sha256": "69dac53cbcdf923632920a92d7fe715dffc30d1f68603aacb13795cca848cbd1",
-    "size": 616264
+    "url": "https://github.com/suianest/dsh-hud/releases/download/v0.9.3/app.asar",
+    "sha256": "1768cac061a2a3f0670f75b0f5dc6edb6ec10cf1aa53a760a5934fd13350413f",
+    "size": 629640
   }
 }

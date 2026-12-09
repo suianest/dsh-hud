@@ -65,11 +65,13 @@ ImageDraw.Draw(mask).rounded_rectangle([0,0,banner.size[0]-1,banner.size[1]-1],r
 p.paste(banner,(60,96),mask)
 d.text((W//2,790),'DSH HUD',font=F['small'],fill=ACCENT,anchor='ma')
 d.text((W//2,838),'使用引导与功能详解',font=F['cover'],fill=INK,anchor='ma')
-d.text((W//2,928),'Windows 桌面常驻胶囊 · 0.8.1 · 2026-12-05',font=F['body'],fill=MUTED,anchor='ma')
+d.text((W//2,928),'Windows 桌面常驻胶囊 · 0.9.3 · 2026-12-09',font=F['body'],fill=MUTED,anchor='ma')
 y=1000
 for t in ['一个鲸鱼胶囊停在桌面，点开就是完整 DSH Web UI，不用切浏览器。',
           '运行中蓝带、等你审批琥珀带、完成红点 —— 状态一眼可见。',
-          '命令面板里 6 条内置宏与自定义宏，选中直接插进输入框。']:
+          '命令面板里 6 条内置宏与自定义宏，选中直接插进输入框。',
+          '胶囊右缘数字：蓝=运行中、琥珀=待确认的会话数，0 时隐藏。',
+          '命令面板「更新公告」：升级后直接看本次改了什么，离线可读。']:
     y=wrap(d,t,F['body'],150,y,W-300,34)+10
 # state strip
 xs=[W//2-270,W//2-90,W//2+90,W//2+270]
@@ -166,17 +168,18 @@ pages.append(p)
 
 # 3 states
 p,d=newpage(); header(d,'02 胶囊','四种状态，一眼看懂',4)
-cw,ch=520,400
+cw,ch=520,360
 for i,(path,title,sub) in enumerate(STATES):
     x=80+(i%2)*(cw+40); y=228+(i//2)*(ch+28)
     card(d,[x,y,x+cw,y+ch])
-    tile(p,path,240,x+cw//2,y+140)
-    d.text((x+cw//2,y+296),title,font=F['h2'],fill=INK,anchor='ma')
-    d.text((x+cw//2,y+340),sub,font=F['small'],fill=MUTED,anchor='ma')
+    tile(p,path,210,x+cw//2,y+116)
+    d.text((x+cw//2,y+258),title,font=F['h2'],fill=INK,anchor='ma')
+    d.text((x+cw//2,y+304),sub,font=F['small'],fill=MUTED,anchor='ma')
 y=228+2*(ch+28)+4
 card(d,[80,y,W-80,y+150])
 d.text((116,y+20),'优先级',font=F['h3'],fill=INK)
 wrap(d,'红色完成 > 琥珀待确认 > 蓝色运行。蓝色只表示「有 agent 正在干活」，空闲时本来就不该亮；琥珀带会一直亮到你点掉审批或回答问题；红点保留到你点击胶囊或切回 DSH。',F['small'],116,y+58,W-232,26,MUTED)
+wrap(d,'0.9.3 起胶囊右缘还有数字角标：蓝色=运行中会话数（>1 才显示），琥珀=待确认数（>0 即显示），与色带并存。',F['small'],116,y+58+54,W-232,26,MUTED)
 pages.append(p)
 
 # 4 palette + macro
@@ -189,7 +192,8 @@ y=226+max(pal.height,mac.height)+72
 for t in ['打开 DSH 桌面窗口 / 浮窗、Token 补充、检查更新（下载仅 0.5 MB 的 app.asar）',
           '宏 · 管理：自定义宏写 <userData>\\macros.json，内置宏只读；「新建」保存、「删除」移除选中项',
           '6 条内置宏：审查改动、解释报错、总结对话、写提交信息、补测试、写周报',
-          '选中任意宏 → 正文直接插入 DSH 输入框，不需要再粘贴']:
+          '选中任意宏 → 正文直接插入 DSH 输入框，不需要再粘贴',
+          '「更新公告 · vX」：只读卡片（版本/日期/要点/GitHub 链接/复制全文），离线可读']:
     d.ellipse([84,y+9,91,y+16],fill=ACCENT)
     y=wrap(d,t,F['small'],106,y,W-200,26,INK)+10
 pages.append(p)
@@ -208,7 +212,8 @@ y=662
 for t in ['「检查更新」→ 读 manifest.json → 只下载 app.asar（约 0.5 MB）',
           'helper 换包并自动重启，不需要重新下载整包',
           '清单 15 秒超时、下载 120 秒超时、sha256 与大小双校验',
-          '失败会保留 .bak，旧版本仍可启动']:
+          '失败会保留 .bak，旧版本仍可启动',
+                    '发现新版本时，对话框直接列出新版本的更新要点（manifest.notes）']:
     y=wrap(d,t,F['small'],116,y,W-260,26,INK)+10
 d.text((80,940),'如何确认自己在哪一版',font=F['h2'],fill=INK)
 y=1000
@@ -220,11 +225,12 @@ pages.append(p)
 # 6 approval
 p,d=newpage(); header(d,'05 审批提醒','为什么它知道你在等确认',7)
 for i,(path,title,sub) in enumerate([STATES[1],STATES[2],STATES[3]]):
-    cx=W//2+(i-1)*330; cy=430
+    cx=W//2+(i-1)*330; cy=420
     tile(p,path,190,cx,cy)
     d.text((cx,cy+130),title,font=F['h3'],fill=INK,anchor='ma')
     d.text((cx,cy+166),sub,font=F['tiny'],fill=MUTED,anchor='ma')
-y=620
+d.text((80,660),'0.9.3 起胶囊右缘还有数字角标：蓝=运行中会话数（>1 显示），琥珀=待确认数（>0 显示）。',font=F['small'],fill=MUTED)
+y=720
 d.text((80,y),'两条通路，互为兜底',font=F['h2'],fill=INK); y+=62
 rows=[('事件通道','同会话 approval/asked、ask_user_question 立即生效（毫秒级）'),
       ('磁盘快照','每 2 秒扫描最近会话 zstd 事件流，覆盖其他工作区/子 agent（秒级）'),
@@ -241,10 +247,10 @@ for t in ['审批卡住时那条任务不会继续跑 —— 这正是琥珀带�
     yy=wrap(d,t,F['small'],116,yy,W-260,26,MUTED)+10
 
 # real approval card
-shot = fit('artifacts/guide-approval-card.png', 640, 380)
-card(d, [80, 1090, W-80, 1090+shot.height+118])
-d.text((116, 1116), '实际效果（HUD 面板内）', font=F['h3'], fill=INK)
-p.alpha_composite(shot, ((W-shot.width)//2, 1160))
+shot = fit('artifacts/guide-approval-card.png', 640, 330)
+card(d, [80, 1150, W-80, 1150+shot.height+118])
+d.text((116, 1176), '实际效果（HUD 面板内）', font=F['h3'], fill=INK)
+p.alpha_composite(shot, ((W-shot.width)//2, 1220))
 pages.append(p)
 
 
@@ -255,7 +261,9 @@ rows=[('展开 / 收起面板','点胶囊；或点面板右上 ×；或 Esc','52
       ('执行一条宏','命令面板里选中任意宏','正文直接插入 DSH 输入框，无需粘贴'),
       ('增删自定义宏','命令面板 →「宏 · 管理…」','新建保存 / 删除选中；写 <userData>\\macros.json'),
       ('查实时余额','命令面板 →「余额」','请求 api.deepseek.com，显示总额与赠送/充值明细'),
-      ('检查更新','命令面板 →「检查更新」','只下载约 0.5 MB 的 app.asar 并自动重启'),
+      ('检查更新','命令面板 →「检查更新」','只下载约 0.5 MB 的 app.asar 并自动重启；发现新版本时对话框列出更新要点'),
+      ('看会话数量','胶囊右缘中部的数字','蓝=运行中（>1 才显示），琥珀=待确认；0 时隐藏'),
+      ('查看更新公告','命令面板 →「更新公告 · vX」','只读卡片：版本/日期/要点/GitHub 链接/复制全文'),
       ('选中即问（两步）','任意应用里 Ctrl+C 复制，再按 Ctrl+Alt+Q','面板打开并预填「请解释下面这段内容…」'),
       ('移动到别处','按住胶囊拖动','任意屏幕位置'),
       ('清掉完成红点','点胶囊，或切回 DSH 窗口','红点消失，面板展开'),

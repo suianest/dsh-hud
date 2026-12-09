@@ -84,4 +84,14 @@ contextBridge.exposeInMainWorld('hud', {
   onMacroClose: (callback) => {
     ipcRenderer.on('hud:macro-close', () => callback());
   },
+
+  // 0.9.3: release notes overlay (update announcement shipped with the asar).
+  onWhatsNew: (callback) => {
+    ipcRenderer.on('hud:whats-new', (_event, payload) => callback(payload));
+  },
+  onWhatsNewClose: (callback) => {
+    ipcRenderer.on('hud:whats-new-close', () => callback());
+  },
+  whatsNewHide: () => ipcRenderer.send('hud:whats-new-hide'),
+  openExternal: (url) => ipcRenderer.send('hud:open-external', { url }),
 });

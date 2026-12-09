@@ -1,5 +1,10 @@
 'use strict';
 
+// 本脚本也会在「ELECTRON_RUN_AS_NODE=1 DSH HUD/DeepSeek Harness.exe」下运行（本机无独立 node）。
+// Electron 的 fs 默认会把 .asar 当归档解析，导致 copyFileSync('resources/default_app.asar') 报
+// `ENOENT, not found in ...default_app.asar`；关掉 ASAR 支持后按普通文件复制。纯 node 下无副作用。
+process.noAsar = true;
+
 // ---------------------------------------------------------------------------
 // make-portable.js — 手动打包 fallback（纯 JS，不 spawn 子进程）
 //
@@ -421,10 +426,20 @@ async function main() {
   // Static manifest for the in-app update check. The release step uploads
   // `app.asar` as an asset next to the portable zip; this file points at it.
   const version = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf8')).version;
+  // 0.9.3: surface the release notes in the update dialog too (A: before upgrade).
+  let notes = '';
+  try {
+    const rn = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'src', 'release-notes.json'), 'utf8'));
+    if (rn && rn.version === version) {
+      const items = (rn.sections || []).flatMap((s) => s.items || []);
+      notes = items.slice(0, 4).map((t) => '• ' + t).join('\n');
+      if (notes.length > 600) notes = notes.slice(0, 600) + '…';
+    }
+  } catch { /* notes stay empty; update dialog just omits them */ }
   const asarBuf = fs.readFileSync(asarPath);
   const manifest = {
     version,
-    notes: '',
+    notes,
     appAsar: {
       url: `https://github.com/suianest/dsh-hud/releases/download/v${version}/app.asar`,
       sha256: crypto.createHash('sha256').update(asarBuf).digest('hex'),

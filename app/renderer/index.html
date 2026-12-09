@@ -10,6 +10,8 @@
     <div id="capsule" class="shell capsule-shell">
       <!-- P-16: unread badge, shown only after the 15s red glow expires -->
       <div class="capsule-dot" id="capsule-dot" hidden aria-hidden="true"></div>
+      <!-- R-8 角标：运行中会话数（>1 时显示）/ 待确认数（琥珀） -->
+      <div class="capsule-count" id="capsule-count" hidden aria-hidden="true"></div>
       <div class="capsule-icon" id="capsule-drag" title="左键展开 · 拖动移动 · 右键菜单">
         <img class="capsule-whale" src="whale.svg" alt="DSH" draggable="false" />
         <svg class="capsule-outline" viewBox="0 0 50 50" aria-hidden="true">
@@ -50,6 +52,21 @@
               <span class="macro-msg" id="macro-msg"></span>
             </div>
           </form>
+        </div>
+      </div>
+      <!-- 0.9.3: 更新公告（随 asar 发布的 release-notes.json，只读卡片） -->
+      <div class="whats-new" id="whats-new" hidden>
+        <div class="wn-head">
+          <span id="wn-title">更新公告</span>
+          <button class="wn-x" id="wn-close" type="button" title="关闭">×</button>
+        </div>
+        <div class="wn-body">
+          <div class="wn-meta" id="wn-meta"></div>
+          <div class="wn-sections" id="wn-sections"></div>
+          <div class="wn-foot">
+            <a class="wn-link" id="wn-link" href="#" target="_blank" rel="noreferrer">在 GitHub 查看完整 Release</a>
+            <button class="wn-copy" id="wn-copy" type="button">复制更新内容</button>
+          </div>
         </div>
       </div>
         <div class="panel-header" id="panel-drag" title="拖动移动">
