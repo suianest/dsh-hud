@@ -15,7 +15,7 @@
 - 插件包名 `@dsh-hud/token-bridge`，版本 1.1.0，与应用版本分开 | plugin/package.json:2-3 | 高
 - 应用与插件版本独立维护，改协议时两侧 `protocolVersion` 必须对齐 | CHANGELOG.md:9 | 高
 - `protocolVersion` 当前为 1 | docs/discovery-contract.md:11 | 高
-- README 里两处版本仍写 0.8.1，与 package.json 的 0.9.3 不一致 | README.md:7-8 | 高
+- README 版本行已与 package.json 一致（App / 插件均为 0.9.3） | README.md:7-8 | 高
 - 许可证 MIT | package.json:39 | 高
 - 支持系统：Windows 10 1809+ / Windows 11，x64 | README.md:9 | 高
 - 运行环境要求 Node >= 20 | package.json:48-50 | 高
@@ -205,8 +205,8 @@
 
 ## 九、未找到 / 未核验（按约束不推测）
 
-- npm registry 上 `dsh-hud-capsule` 的线上最新版本：未找到（本次未联网核验） | npm registry（未访问）:— | 低
-- GitHub Release 各版本资产清单与哈希：未找到（本次未调用 API 核验） | GitHub API（未访问）:— | 低
-- PPT 创作大赛报名表内容：未找到（本任务未读取该 docx） | C:\Users\35263\OneDrive\Desktop\浙江药科职业大学PPT创作大赛报名表.docx（未读取）:— | 低
+- npm registry 线上 latest = 0.9.2（2026-12-11 核验；tarball `dsh-hud-capsule-0.9.2.tgz`，unpacked 146,706 B，fileCount 10） | registry.npmjs.org（2026-12-11 访问）:— | 高
+- GitHub Release latest = v0.9.2（id 472446346，7 资产：zip 148,953,074 / asar 616,264 / manifest 245 / installer cmd 608 / ps1 8,087 / 安装流程 PDF 540,524 / 使用引导 PDF 1,275,016） | api.github.com/repos/suianest/dsh-hud/releases/latest（2026-12-11 访问）:— | 高
+- 报名表为空白模板，字段：姓名 / 性别 / 学院 / 联系电话 / 学号 / 作品名称 / 作品简介 / AI 工具及创作说明；无个人信息 | 浙江药科职业大学PPT创作大赛报名表.docx（2026-12-11 读取）:— | 高
 - 双屏/跨 DPI 真机结果：未找到（README 标注尚未验证） | README.md:376 | 高
 - 插件在实际 DSH profile 中以 npm 包形态加载的记录：未找到（本次扫描范围内无该记录文件） | docs/（未发现对应记录）:— | 低

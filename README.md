@@ -4,8 +4,8 @@ An always-on desktop capsule for **DeepSeek Harness (DSH)**: a 64 px whale bubbl
 520×720 panel with the full DSH Web UI embedded — talk to your agent, run commands and keep an eye on
 running tasks without switching back to a browser.
 
-- App (Electron companion) version: **0.8.1**
-- Plugin package (`dsh-hud-capsule`) version: **0.8.1**
+- App (Electron companion) version: **0.9.3**
+- Plugin package (`dsh-hud-capsule`) version: **0.9.3**
 - Windows 10 1809+ / Windows 11, x64
 
 ## How it works
@@ -15,6 +15,12 @@ one-shot token). The Electron companion reads that file, loads the Web UI with t
 session partition, and renders it as a frameless desktop capsule. The plugin also refreshes the URL when
 the DSH port changes, starts the companion together with DSH (direct child process since 0.5.5), removes
 the legacy scheduled task, and registers the `/dsh-hud` command.
+
+## What's new in 0.9.x
+
+- **会话角标**：胶囊右缘数字显示正在运行的会话数（蓝，>1 才显示）；有待确认时变琥珀并显示待确认数。
+- **更新公告**：命令面板新增「更新公告 · vX」，打开只读卡片逐条列本版改动，可复制、可跳 GitHub；检查更新发现新版本时，对话框也会直接列出新版本要点。
+- **测试钩子**：`DSH_HUD_MANIFEST_URL` 可把检查更新指向本地 manifest，便于离线验证升级流程（见 `docs/update-test-env.md`）。
 
 ## What's new in 0.8.1
 
@@ -113,7 +119,7 @@ security suites (WuKong, 360, Huorong, Defender SmartScreen) may flag its first 
 - Repository: <https://github.com/suianest/dsh-hud>
 - Releases / portable zip: <https://github.com/suianest/dsh-hud/releases/latest>
 - Install guide (PDF): <https://github.com/suianest/dsh-hud/releases/latest/download/dsh-hud-install-flow.pdf>
-- Feature guide 0.8.1 (PDF, 10 pages): <https://github.com/suianest/dsh-hud/blob/main/docs/dsh-hud-guide.pdf>
+- Feature guide 0.9.3 (PDF, 10 pages): <https://github.com/suianest/dsh-hud/blob/main/docs/dsh-hud-guide.pdf>
 - Issues: <https://github.com/suianest/dsh-hud/issues>
 
 MIT licensed.
@@ -134,7 +140,7 @@ MIT licensed.
 
 ![胶囊](https://cdn.jsdelivr.net/gh/suianest/dsh-hud@main/screenshots/capsule.png)
 
-**状态与提醒（0.8.1）**：有智能体在跑时鲸鱼轮廓亮蓝色彗星弧（一轮结束后继续跑 3 秒再淡出）；有任务等你审批时整圈变琥珀色并一直亮到你点掉；一轮任务跑完会红发光 15 秒后转红点（点一下即清，DSH 窗口在前台时自动视为已读）。
+**状态与提醒（0.9.x）**：有智能体在跑时鲸鱼轮廓亮蓝色彗星弧（一轮结束后继续跑 3 秒再淡出）；有任务等你审批时整圈变琥珀色并一直亮到你点掉；一轮任务跑完会红发光 15 秒后转红点（点一下即清，DSH 窗口在前台时自动视为已读）。胶囊右缘数字角标显示运行中会话数（>1）与待确认数（>0），与色带并存。
 
 ![状态与提醒](https://cdn.jsdelivr.net/gh/suianest/dsh-hud@main/screenshots/status-and-alert.png)
 
