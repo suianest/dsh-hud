@@ -22,6 +22,7 @@
 
 ### Notes
 - 只做「角标」：会话列表与切换（原 R-8 的 B/C 档）经评估延后，不随本版发布。
+- README 增加 npm / Release / License 徽章与「Known issues (0.9.3)」，Release 正文同步；修正 npm 链接 0.5.11 → 0.9.3。
 
 ## [App 0.9.2] - 2026-12-07
 
