@@ -1,5 +1,9 @@
 # DSH HUD
 
+[![npm](https://img.shields.io/npm/v/dsh-hud-capsule?label=npm)](https://www.npmjs.com/package/dsh-hud-capsule)
+[![release](https://img.shields.io/github/v/release/suianest/dsh-hud)](https://github.com/suianest/dsh-hud/releases/latest)
+[![license](https://img.shields.io/github/license/suianest/dsh-hud)](LICENSE)
+
 An always-on desktop capsule for **DeepSeek Harness (DSH)**: a 64 px whale bubble that expands into a
 520×720 panel with the full DSH Web UI embedded — talk to your agent, run commands and keep an eye on
 running tasks without switching back to a browser.
@@ -21,6 +25,13 @@ the legacy scheduled task, and registers the `/dsh-hud` command.
 - **会话角标**：胶囊右缘数字显示正在运行的会话数（蓝，>1 才显示）；有待确认时变琥珀并显示待确认数。
 - **更新公告**：命令面板新增「更新公告 · vX」，打开只读卡片逐条列本版改动，可复制、可跳 GitHub；检查更新发现新版本时，对话框也会直接列出新版本要点。
 - **测试钩子**：`DSH_HUD_MANIFEST_URL` 可把检查更新指向本地 manifest，便于离线验证升级流程（见 `docs/update-test-env.md`）。
+
+## Known issues (0.9.3)
+
+- **多屏 / 跨 DPI 未验证**：开发机只有一块 2560×1600 屏。多显示器、150% 缩放下如遇胶囊或面板位置偏移，请附显示器布局与缩放比例的截图开 issue。
+- **npm tarball 首次 404**：发布后 Cloudflare 负缓存 300 秒内可能返回 404，等待约 5 分钟即可恢复（0.9.3 已确认恢复 200，shasum 一致）。
+- **面板拖边是临时尺寸**：可以拖边缘改大小，但不持久化，收起后回到 520×720。
+- **管理员窗口取词无效**：Ctrl+Alt+Q 走 SendInput/UIPI，目标进程以管理员运行时读不到。
 
 ## What's new in 0.8.1
 
@@ -188,7 +199,7 @@ MIT licensed.
 
 | 路线 | 适合谁 | 怎么做 | 需要 git |
 |---|---|---|---|
-| **C · npm 包名**（首选） | 绝大多数人 | DSH → 设置 → 插件 → 添加 → 填 `dsh-hud-capsule`（[npm 0.5.11](https://www.npmjs.com/package/dsh-hud-capsule)），应用包随后自动下载 | 否 |
+| **C · npm 包名**（首选） | 绝大多数人 | DSH → 设置 → 插件 → 添加 → 填 `dsh-hud-capsule`（[npm 0.9.3](https://www.npmjs.com/package/dsh-hud-capsule/v/0.9.3)），应用包随后自动下载 | 否 |
 | **A · 便携版 / 安装器** | 自动安装失败、离线、想看见全过程 | 下载 `install-dsh-hud.cmd` 双击，或解压 zip 后双击 `DSH HUD.lnk` | 否 |
 | **B1 · GitHub 仓库** | 开发者 | 填 `github:suianest/dsh-hud` | **是**（pnpm 内部 `git clone`） |
 | **B2 · 本地目录** | 开发者 / 没装 git 也想用仓库版 | 下载仓库 zip 解压，填解压后的绝对路径（如 `D:\DSH\dsh-hud`） | 否 |
