@@ -9,6 +9,25 @@
 - 插件（`plugin/package.json`）独立版本，改协议时双方 `protocolVersion` 必须对齐；
 - 每个版本的条目在发版前写好，正文直接复制进 GitHub Release。
 
+## [App 0.9.4] - 2026-12-15
+
+### Fixed
+- 兼容 DSH 0.3.x（Cordis 4）：插件根上下文改读 `Symbol.for('cordis.root')`，修复 `cannot get property "root" without inject` 导致插件加载失败、HUD 无法连接。
+- 兼容 DSH 0.3.x 登录地址：`connection.authenticatedUrl` 移除后，改为监听 `webserver/entry-url` 获取带 token 的入口；DSH 重启/换端口后 `discovery.json` 自动刷新。
+
+### Notes
+- npm 插件包 `dsh-hud-capsule@0.9.4` 内含 `@dsh-hud/token-bridge` 1.1.1；DSH 0.3.x 用户必须同时升级插件。
+- 应用界面无变化，`app.asar` 仅更新版本与随包更新公告。
+
+## [Plugin 1.1.1] - 2026-12-15
+
+### Fixed
+- 兼容 DSH 0.3.x（Cordis 4）：不再读取被移除的 `ctx.root`（改读 `ctx[Symbol.for('cordis.root')]`，旧版回退 `ctx.root`），修复插件加载时 `cannot get property "root" without inject` 导致 `apply` 中断、`discovery.json` 无法写入的问题。
+- 兼容 DSH 0.3.x 的登录 URL：`connection.authenticatedUrl()` 已移除；改为监听 `webserver/entry-url` 事件并从 entries 中取带 token 的地址，事件早于插件加载时主动 `ctx.emit` 索取一次，旧版仍优先走 `authenticatedUrl`。
+
+### Tests
+- `tests/e2e/unit/plugin.test.mjs` 新增 Cordis 4 根上下文与 `webserver/entry-url` 场景。
+
 ## [App 0.9.3] - 2026-12-09
 
 ### Added
@@ -529,4 +548,3 @@
 - 发现文件（`%LOCALAPPDATA%\dsh-hud\discovery.json`）+ token→cookie 鉴权；
   自绘错误页，带「重试 / 启动 DSH」两个按钮与自动重连。
 - 开机自启（`app.setLoginItemSettings`）与右键退出；首次运行不主动触碰登录项。
-

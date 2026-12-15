@@ -49,6 +49,27 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { spawn, spawnSync } from 'node:child_process';
 
+// Cordis 4 (DSH 0.3.x) moved the root context from `ctx.root` to
+// `ctx[Context.root]` (`Symbol.for('cordis.root')`); reading `ctx.root` on the
+// new runtime throws "cannot get property \"root\" without inject". Read the
+// symbol first and fall back to the old property only when it is readable.
+const CORDIS_ROOT = Symbol.for('cordis.root');
+function rootContextOf(ctx) {
+  if (!ctx) return ctx;
+  try {
+    const root = ctx[CORDIS_ROOT];
+    if (root) return root;
+  } catch {
+    /* not a Cordis context */
+  }
+  try {
+    if (ctx.root) return ctx.root;
+  } catch {
+    /* Cordis 4 without inject: no legacy root */
+  }
+  return ctx;
+}
+
 const SELECTION_PS = [
   '$ErrorActionPreference = "Stop"',
   '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
@@ -652,7 +673,7 @@ export function installStatusWatch(opts) {
     }
   };
   const disposeEvent = ctx.on('agent/status', handler);
-  const rootCtx = ctx.root && typeof ctx.root !== 'object' ? null : ctx.root;
+  const rootCtx = rootContextOf(ctx);
   const disposeRootEvent = rootCtx && rootCtx !== ctx && typeof rootCtx.on === 'function'
     ? rootCtx.on('agent/status', handler)
     : null;
@@ -1016,7 +1037,7 @@ export function installApprovalWatch({ ctx, sendControl, log = () => {} } = {}) 
   // 2026-12-04: approvals from another workspace never arrived). Listen on the
   // root context as well so every agent's session feed reaches us.
   const offSession = ctx.on('session/event', onSessionEvent);
-  const root = ctx.root && typeof ctx.root.on === 'function' ? ctx.root : ctx;
+  const root = rootContextOf(ctx);
   const offSessionRoot = root === ctx ? null : root.on('session/event', onSessionEvent);
   return () => {
     disposed = true;
@@ -1409,6 +1430,53 @@ export function apply(ctx, config = {}) {
   // reboot the profile bundle can mount before `webApp`/`connection` are up,
   // and a captured `undefined` then keeps the refresh failing forever
   // ("no advertised URL or web server origin available", 2026-11-06).
+  // DSH 0.3.x (Cordis 4) no longer exposes `connection.authenticatedUrl()`.
+  // The Token Provider publishes the signed launch URL through the
+  // `webserver/entry-url` event instead (web-app emits it on startup); remember
+  // the token URL from that event and ask for a fresh one on demand when it
+  // was emitted before this plugin loaded.
+  let signedEntryUrl = '';
+  let signedEntryOrigin = '';
+  let signedEntryLogged = false;
+  const rememberSignedEntries = (entries) => {
+    if (!Array.isArray(entries)) return;
+    for (const entry of entries) {
+      if (!entry || typeof entry.url !== 'string' || !/[?&]token=/.test(entry.url)) continue;
+      signedEntryUrl = entry.url;
+      signedEntryOrigin = originOf(entry.url) ?? '';
+      if (!signedEntryLogged) {
+        signedEntryLogged = true;
+        log('signed entry URL captured (webserver/entry-url)');
+      }
+      return;
+    }
+  };
+  let offSignedEntry = null;
+  if (typeof ctx.on === 'function') {
+    try {
+      offSignedEntry = ctx.on('webserver/entry-url', (_baseUrl, entries) => rememberSignedEntries(entries));
+    } catch (err) {
+      log('entry-url subscribe failed: ' + (err?.message ?? err));
+    }
+  }
+  const resolveSignedEntryUrl = (baseUrl, serverSvc) => {
+    const baseOrigin = originOf(baseUrl) ?? '';
+    if (signedEntryUrl && (!baseOrigin || !signedEntryOrigin || signedEntryOrigin === baseOrigin)) {
+      return signedEntryUrl;
+    }
+    signedEntryUrl = '';
+    signedEntryOrigin = '';
+    const entries = [];
+    try {
+      if (serverSvc && typeof ctx.emit === 'function') {
+        ctx.emit(serverSvc, 'webserver/entry-url', baseUrl, entries);
+      }
+    } catch (err) {
+      log('entry-url emit failed: ' + (err?.message ?? err));
+    }
+    rememberSignedEntries(entries);
+    return signedEntryUrl;
+  };
   const resolveDiscovery = () => {
     const appSvc = ctx.get('webApp') ?? webApp;
     const serverSvc = ctx.get('webServer') ?? webServer;
@@ -1421,10 +1489,11 @@ export function apply(ctx, config = {}) {
           : '';
     if (!baseUrl) throw new Error('no advertised URL or web server origin available');
 
-    const url =
+    const legacyUrl =
       connSvc && typeof connSvc.authenticatedUrl === 'function'
         ? connSvc.authenticatedUrl(baseUrl)
-        : baseUrl;
+        : '';
+    const url = legacyUrl || resolveSignedEntryUrl(baseUrl, serverSvc) || baseUrl;
 
     // P-15-2: discovery.port is documented as a number. portOf() returns the
     // URL's port as a string, so normalise it once here (null when unknown)
@@ -2780,6 +2849,13 @@ const PROTOCOL_VERSION = 1;
     disposeStatus();
     disposeApproval();
     disposeForeground();
+    if (typeof offSignedEntry === 'function') {
+      try {
+        offSignedEntry();
+      } catch {
+        /* already disposed */
+      }
+    }
     balanceWatch.dispose();
     clearStable();
     abort.abort();

@@ -852,3 +852,66 @@ test('P-15: a duplicate apply() in the same process skips the setup', async () =
     else process.env.DSH_HUD_DIAG_FILE = prevDiag;
   }
 });
+
+test('DSH 0.3 (Cordis 4): root symbol + signed entry-url event rebuild discovery', async () => {
+  const env = await makeLocalAppData();
+  const h = makeContext({ spawnApp: false });
+  const rootEvents = new Map();
+  const pluginEvents = new Map();
+  const root = {
+    on(name, handler) {
+      if (!rootEvents.has(name)) rootEvents.set(name, []);
+      rootEvents.get(name).push(handler);
+      return () => {
+        const list = rootEvents.get(name) || [];
+        const i = list.indexOf(handler);
+        if (i >= 0) list.splice(i, 1);
+      };
+    },
+  };
+  const baseGet = h.ctx.get.bind(h.ctx);
+  const ctx = {
+    get(name) {
+      // DSH 0.3 removed connection.authenticatedUrl; the token provider
+      // publishes the signed launch URL through webserver/entry-url instead.
+      if (name === 'connection') return undefined;
+      return baseGet(name);
+    },
+    on(name, handler) {
+      if (!pluginEvents.has(name)) pluginEvents.set(name, []);
+      pluginEvents.get(name).push(handler);
+      return () => {
+        const list = pluginEvents.get(name) || [];
+        const i = list.indexOf(handler);
+        if (i >= 0) list.splice(i, 1);
+      };
+    },
+    emit(thisArg, name, baseUrl, entries) {
+      // Simulate the token provider listener pushing a signed entry.
+      if (name === 'webserver/entry-url' && Array.isArray(entries)) {
+        entries.push({ label: 'dsh web', url: `${baseUrl}?token=CORDIS4`, open: true });
+      }
+    },
+  };
+  // Cordis 4 throws when a plugin reads `ctx.root` without inject.
+  Object.defineProperty(ctx, 'root', {
+    get() {
+      throw new Error('cannot get property "root" without inject');
+    },
+  });
+  ctx[Symbol.for('cordis.root')] = root;
+
+  const dispose = plugin.apply(ctx, h.config({ spawnApp: false }));
+  try {
+    const d = await waitFor(async () => {
+      try { return await readJson(env.discovery); } catch { return null; }
+    }, { label: 'discovery.json via entry-url' });
+    assert.equal(d.url, 'http://127.0.0.1:51234/?token=CORDIS4');
+    assert.equal(d.port, 51234);
+    assert.ok(rootEvents.get('agent/status')?.length, 'status watch listens on the symbol root');
+    assert.ok(pluginEvents.get('webserver/entry-url')?.length, 'entry-url listener registered');
+  } finally {
+    dispose();
+    await env.cleanup();
+  }
+});

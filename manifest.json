@@ -1,9 +1,9 @@
 {
-  "version": "0.9.3",
-  "notes": "• 更新公告：命令面板新增「更新公告 · v0.9.3」，打开只读卡片，逐条列出本版本改了什么；可一键复制全文。\n• 检查更新时直接显示新版本的更新要点，不用先升级再看。\n• 会话角标：胶囊右侧数字显示正在运行的会话数；有待确认时变为琥珀色并显示待确认数。\n• 命令面板里「更新公告」与「检查更新」相邻，查找路径更短。",
+  "version": "0.9.4",
+  "notes": "• 兼容 DSH 0.3.x（Cordis 4）：插件不再读取被移除的 ctx.root，修复加载时报 cannot get property \"root\" without inject 导致 HUD 无法连接的问题。\n• 兼容 DSH 0.3.x 的登录地址：connection.authenticatedUrl 移除后，改为从 webserver/entry-url 事件获取带 token 的地址并刷新 discovery.json。\n• DSH 重启或端口变化后，HUD 能重新拿到当前端口与 token，面板不再停在「连接不上」。\n• 已在用 0.9.3：面板「检查更新」会显示本页要点，点击「下载并重启」只下载约 0.6 MB 的 app.asar。",
   "appAsar": {
-    "url": "https://github.com/suianest/dsh-hud/releases/download/v0.9.3/app.asar",
-    "sha256": "1768cac061a2a3f0670f75b0f5dc6edb6ec10cf1aa53a760a5934fd13350413f",
-    "size": 629640
+    "url": "https://github.com/suianest/dsh-hud/releases/download/v0.9.4/app.asar",
+    "sha256": "4afd80193c60fcf62b1a7d8f115409bdec04390aea239a2bdac0b1f57746ab66",
+    "size": 629687
   }
 }
