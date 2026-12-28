@@ -9,6 +9,15 @@
 - 插件（`plugin/package.json`）独立版本，改协议时双方 `protocolVersion` 必须对齐；
 - 每个版本的条目在发版前写好，正文直接复制进 GitHub Release。
 
+## [App 0.9.9] - 2026-12-28
+
+### Fixed
+- 修复开机启动快捷方式竞态：插件启动时的 autostart 校准与 HUD 启动后经 IPC 发起的 autostart 请求并发执行，两个 `applyAutostart` 会同时创建/删除 `Startup\dsh-hud.lnk`，导致写入短暂失败并错误回退为 `dsh-hud.vbs`（甚至删掉刚建好的 `.lnk`）。现在用 Promise 队列串行执行 `applyAutostart`，每次 apply 都看到上一次的结果。
+- `ensureStartupShortcut` 失败时重试一次（间隔 160ms），区分 Explorer 短暂锁住新写的 `.lnk` 与真实失败；成功校验目标/参数后才清理 `.vbs`。
+
+### Notes
+- 插件 `@dsh-hud/token-bridge` 升至 1.1.4；`dsh-hud-capsule` 升至 0.9.9。启动项恢复为 `Startup\dsh-hud.lnk`，不再误降级为 `.vbs`。
+
 ## [App 0.9.8] - 2026-12-28
 
 ### Fixed
@@ -19,7 +28,6 @@
 - 插件 `@dsh-hud/token-bridge` 升至 1.1.3（窗口探测脚本更新），`dsh-hud-capsule` 升至 0.9.8。
 
 ## [App 0.9.7] - 2026-12-28
-## [App 0.9.7] - 2026-12-28
 
 ### Changed
 - 去掉 0.9.5 引入的「DSH 在前台时单任务静默跳过」特例：只要完成通知到达时 DSH 在前台，无论单任务、多任务并行还是合并批次，都按 option B 记录静默未读（`unread` 增加、不发光、不亮红描边），由后续 DSH 前台心跳或打开 DSH/点击胶囊清除；不再完全跳过、不再吞掉未读。
@@ -28,7 +36,6 @@
 ### Notes
 - 本次仅应用端通知规则调整；插件仍为 `@dsh-hud/token-bridge` 1.1.2，`dsh-hud-capsule` 同步升到 0.9.7。
 
-## [App 0.9.6] - 2026-12-28
 ## [App 0.9.6] - 2026-12-28
 
 ### Fixed

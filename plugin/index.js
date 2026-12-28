@@ -2386,7 +2386,18 @@ const PROTOCOL_VERSION = 1;
     const t = os.tmpdir().toLowerCase();
     return String(p || '').toLowerCase().startsWith(t);
   };
-  async function applyAutostart(enabled) {
+  // The startup reconcile and the HUD's own logon toggle can arrive at the
+  // same time. Both used to create/delete Startup\dsh-hud.lnk concurrently:
+  // one side saved the .lnk while the other removed it or fell back to .vbs,
+  // leaving a healthy install with a script wrapper instead of a shortcut.
+  // Serialize every caller so each apply sees the previous result.
+  let autostartChain = Promise.resolve();
+  function applyAutostart(enabled) {
+    const run = autostartChain.then(() => applyAutostartNow(enabled));
+    autostartChain = run.then(() => undefined, () => undefined);
+    return run;
+  }
+  async function applyAutostartNow(enabled) {
     const lnk = startupLnkFile();
     const vbs = startupVbsFile();
     const legacy = startupCmdFile();
@@ -2460,13 +2471,19 @@ const PROTOCOL_VERSION = 1;
       '$chk = $ws.CreateShortcut($p);',
       "if ((Test-Path -LiteralPath $p) -and ($chk.TargetPath -eq $wantExe) -and ($chk.Arguments -eq $wantArgs)) { 'ok' } else { 'bad:' + $chk.TargetPath }",
     ].join(' ');
-    const { code, out } = await runPowerShell(ps);
-    if (code === 0 && /(^|\s)ok\s*$/.test(out) && existsSync(lnk)) {
-      startupLnkInstalled = lnk;
-      log('autostart shortcut installed:', lnk);
-      return lnk;
+    let last = { code: -1, out: '' };
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      last = await runPowerShell(ps);
+      if (last.code === 0 && /(^|\s)ok\s*$/.test(last.out) && existsSync(lnk)) {
+        startupLnkInstalled = lnk;
+        log('autostart shortcut installed:', lnk);
+        return lnk;
+      }
+      // Explorer can briefly lock a freshly written .lnk; one retry is enough
+      // to distinguish that from a real failure.
+      await new Promise((resolve) => setTimeout(resolve, 160));
     }
-    log('autostart shortcut failed, falling back to .vbs:', out || 'exit ' + code);
+    log('autostart shortcut failed, falling back to .vbs:', last.out || 'exit ' + last.code);
     return null;
   }
 
