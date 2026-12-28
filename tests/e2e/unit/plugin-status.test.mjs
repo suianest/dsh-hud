@@ -118,3 +118,60 @@ test('status: tolerates alternate payload shapes (agent string / agentId / state
   dispose();
   h.restore();
 });
+
+test('status: disposed agents and sessions leave the running count', async () => {
+  const h = harness();
+  const dispose = h.install();
+  h.fire('agent/status', { agent: { id: 'a1' }, status: 'running' });
+  h.fire('agent/status', { agent: { id: 'a2' }, status: 'running' });
+  await tick();
+  assert.equal(h.writes[h.writes.length - 1].data.active, 2);
+
+  h.fire('agent/disposed', { agent: { id: 'a1' } });
+  await tick();
+  assert.equal(h.writes[h.writes.length - 1].data.active, 1, 'agent/disposed removes that agent');
+
+  h.fire('session/disposed', { id: 'a2' });
+  await tick();
+  assert.equal(h.writes[h.writes.length - 1].data.active, 0, 'session/disposed removes that session');
+  dispose();
+  h.restore();
+});
+
+test('status: subagent sessions do not inflate the badge count', async () => {
+  const h = harness();
+  const dispose = h.install();
+  h.fire('agent/status', {
+    agent: { id: 'sub1', session: { header: { origin: 'subagent' } } },
+    status: 'running',
+  });
+  await tick();
+  assert.equal(h.writes.length, 0, 'a subagent-only run stays silent');
+
+  h.fire('agent/status', { agent: { id: 'main1' }, status: 'running' });
+  await tick();
+  assert.equal(h.writes[h.writes.length - 1].data.active, 1, 'only the top-level conversation counts');
+  dispose();
+  h.restore();
+});
+
+test('status: a second watcher in the same host stops the stale one', async () => {
+  const first = harness();
+  const firstDispose = first.install();
+  first.fire('agent/status', { agent: { id: 'old-agent' }, status: 'running' });
+  await tick();
+  assert.equal(first.writes[first.writes.length - 1].data.active, 1);
+
+  const second = harness();
+  const secondDispose = second.install();
+  assert.equal(first.count('agent/status'), 0, 'old watcher listeners are removed');
+  await tick();
+  assert.equal(first.writes.length, 1, 'old watcher no longer writes');
+  second.fire('agent/status', { agent: { id: 'new-agent' }, status: 'running' });
+  await tick();
+  assert.equal(second.writes[second.writes.length - 1].data.active, 1);
+  secondDispose();
+  firstDispose();
+  first.restore();
+  second.restore();
+});

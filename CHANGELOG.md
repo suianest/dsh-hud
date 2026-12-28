@@ -9,6 +9,17 @@
 - 插件（`plugin/package.json`）独立版本，改协议时双方 `protocolVersion` 必须对齐；
 - 每个版本的条目在发版前写好，正文直接复制进 GitHub Release。
 
+## [App 0.9.10] - 2026-12-28
+
+### Fixed
+- 会话角标只增不减：`installStatusWatch` 增加 `agent/disposed` 与 `session/disposed` 监听，代理/会话离开注册表时立即从运行集合移除并刷新角标，不再依赖可能缺失的 `idle` 状态事件。
+- 角标不再统计子代理（`session.header.origin === 'subagent'`）：一个任务派生多个子代理不再把数字顶高，只统计用户可见的顶层会话。
+- 同一 DSH 宿主内若因插件重载残留多个 watcher，只允许最新的 status watcher 写 `control.json`（旧的立即停止），避免旧实例的 15 秒心跳用过期计数覆盖新值。
+
+### Notes
+- 插件 `@dsh-hud/token-bridge` 升至 1.1.5；`dsh-hud-capsule` 升至 0.9.10。更新 npm 包后需要重启一次 DSH，让宿主卸载旧插件实例，角标修复才会完全生效。
+
+## [App 0.9.9] - 2026-12-28
 ## [App 0.9.9] - 2026-12-28
 
 ### Fixed

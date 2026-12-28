@@ -8,8 +8,8 @@ An always-on desktop capsule for **DeepSeek Harness (DSH)**: a 64 px whale bubbl
 520×720 panel with the full DSH Web UI embedded — talk to your agent, run commands and keep an eye on
 running tasks without switching back to a browser.
 
-- App (Electron companion) version: **0.9.9**
-- Plugin package (`dsh-hud-capsule`) version: **0.9.9**
+- App (Electron companion) version: **0.9.10**
+- Plugin package (`dsh-hud-capsule`) version: **0.9.10**
 - Windows 10 1809+ / Windows 11, x64
 
 ## How it works
@@ -22,6 +22,7 @@ the legacy scheduled task, and registers the `/dsh-hud` command.
 
 ## What's new in 0.9.x
 
+- **会话角标只减不增修复（0.9.10）**：监听 `agent/disposed` / `session/disposed` 清理运行集合，子代理不再计入角标；同一宿主里插件重载后只保留最新 watcher 写状态。更新 npm 包后重启一次 DSH 生效。插件 `@dsh-hud/token-bridge` 1.1.5。
 - **开机启动快捷方式竞态修复（0.9.9）**：串行执行插件启动与 HUD 请求的 autostart apply，并重试一次 `.lnk` 写入，避免启动时快捷方式互相覆盖/误降级为 `.vbs`；启动项稳定为 `Startup\dsh-hud.lnk`。插件 `@dsh-hud/token-bridge` 1.1.4。
 - **前台判定改为窗口可见（0.9.8）**：「DSH 在前台」现在指 DSH 主窗口在桌面上打开（可见且未最小化），窗口被其他应用遮住也算；只有后台图标/最小化时仍正常记录完成提醒。面板打开时仍直接跳过、不留红点。
 - **DSH 前台完成提醒修正（0.9.7）**：去掉「DSH 在前台时单任务静默跳过」特例；DSH 在前台时所有完成通知（单任务/多任务/批次）统一记录静默未读（不发光），由后续 DSH 前台心跳或打开 DSH/点击胶囊清除。面板打开时仍直接跳过、不留红点。
@@ -32,7 +33,7 @@ the legacy scheduled task, and registers the `/dsh-hud` command.
 - **更新公告**：命令面板新增「更新公告 · vX」，打开只读卡片逐条列本版改动，可复制、可跳 GitHub；检查更新发现新版本时，对话框也会直接列出新版本要点。
 - **测试钩子**：`DSH_HUD_MANIFEST_URL` 可把检查更新指向本地 manifest，便于离线验证升级流程（见 `docs/update-test-env.md`）。
 
-## Known issues (0.9.9)
+## Known issues (0.9.10)
 
 - **多屏 / 跨 DPI 未验证**：开发机只有一块 2560×1600 屏。多显示器、150% 缩放下如遇胶囊或面板位置偏移，请附显示器布局与缩放比例的截图开 issue。
 - **npm tarball 首次 404**：发布后 Cloudflare 负缓存 300 秒内可能返回 404，等待约 5 分钟即可恢复（0.9.3 已确认恢复 200，shasum 一致）。

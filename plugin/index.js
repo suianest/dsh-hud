@@ -666,8 +666,18 @@ export function installStatusWatch(opts) {
     if (typeof raw === 'string') return raw;
     return String(raw.status ?? raw.kind ?? raw.phase ?? '');
   };
+  // A subagent session is an internal helper, not one of the user-facing
+  // conversations the capsule badge counts. Without this gate every parallel
+  // subagent inflates the number (and a disposed subagent that never emits
+  // idle would leave the count stuck high).
+  const isSubagent = (payload) => {
+    const agent = payload && typeof payload === 'object' ? payload.agent : null;
+    const origin = agent && typeof agent === 'object' ? agent.session?.header?.origin : '';
+    return origin === 'subagent';
+  };
   const handler = (payload) => {
     try {
+      if (isSubagent(payload)) return;
       const id = agentIdOf(payload);
       if (!id) {
         if (process.env.DSH_HUD_STATUS_DEBUG === '1') {
@@ -687,11 +697,36 @@ export function installStatusWatch(opts) {
       log('status handler failed: ' + (err && err.message));
     }
   };
+  // Some agents leave the registry without ever publishing an idle status
+  // (subagents, deleted sessions, aborted roots). Forget them on the disposal
+  // edges so the badge count goes back down instead of only accumulating.
+  const forget = (payload) => {
+    try {
+      const id = agentIdOf(payload);
+      if (!id) return;
+      if (active.delete(id)) schedule();
+    } catch (err) {
+      log('status dispose handler failed: ' + (err && err.message));
+    }
+  };
+  // Reloading the plugin inside one host can leave an older module copy
+  // running; only the newest status watcher may write control.json, otherwise
+  // stale instances keep re-sending their own (possibly higher) counts.
+  const sharedKey = Symbol.for('dsh-hud.status-watch');
+  const shared = globalThis[sharedKey] || (globalThis[sharedKey] = { stop: null });
+  if (typeof shared.stop === 'function') {
+    try { shared.stop(); } catch { /* old copy already gone */ }
+  }
   const disposeEvent = ctx.on('agent/status', handler);
+  const disposeAgentGone = ctx.on('agent/disposed', forget);
+  const disposeSessionGone = ctx.on('session/disposed', forget);
   const rootCtx = rootContextOf(ctx);
-  const disposeRootEvent = rootCtx && rootCtx !== ctx && typeof rootCtx.on === 'function'
-    ? rootCtx.on('agent/status', handler)
-    : null;
+  const disposeRootEvents = [];
+  if (rootCtx && rootCtx !== ctx && typeof rootCtx.on === 'function') {
+    disposeRootEvents.push(rootCtx.on('agent/status', handler));
+    disposeRootEvents.push(rootCtx.on('agent/disposed', forget));
+    disposeRootEvents.push(rootCtx.on('session/disposed', forget));
+  }
   // A HUD that (re)starts mid-turn would otherwise miss the transition and stay
   // dark until the next agent/status event. Re-announce the current state once a
   // minute while something is running, and once right away on apply.
@@ -707,7 +742,8 @@ export function installStatusWatch(opts) {
   // Stay quiet on an idle apply: an unsolicited active=0 would look like a
   // state change (and the "malformed payloads" test counts sends).
   if (active.size > 0) schedule();
-  return () => {
+  const stop = () => {
+    if (disposed) return;
     disposed = true;
     clearInterval(heartbeat);
     if (timer) {
@@ -716,8 +752,15 @@ export function installStatusWatch(opts) {
     }
     active.clear();
     if (typeof disposeEvent === 'function') disposeEvent();
-    if (typeof disposeRootEvent === 'function') disposeRootEvent();
+    if (typeof disposeAgentGone === 'function') disposeAgentGone();
+    if (typeof disposeSessionGone === 'function') disposeSessionGone();
+    for (const dispose of disposeRootEvents) {
+      if (typeof dispose === 'function') dispose();
+    }
+    if (shared.stop === stop) shared.stop = null;
   };
+  shared.stop = stop;
+  return stop;
 }
 
 const ASK_TOOL_NAMES = new Set(['ask_user_question']);

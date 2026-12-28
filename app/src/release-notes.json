@@ -1,20 +1,21 @@
 {
-  "version": "0.9.9",
+  "version": "0.9.10",
   "date": "2026-12-28",
-  "url": "https://github.com/suianest/dsh-hud/releases/tag/v0.9.9",
+  "url": "https://github.com/suianest/dsh-hud/releases/tag/v0.9.10",
   "sections": [
     {
       "title": "修复",
       "items": [
-        "修复开机启动快捷方式竞态：插件启动时的 autostart 校准与 HUD 启动后请求的 autostart 改为串行执行，避免同时创建/删除 Startup\\dsh-hud.lnk 导致写入失败并误降级为 dsh-hud.vbs。",
-        "快捷方式写入失败时重试一次（间隔 160ms），校验目标与参数成功后才清理 .vbs；启动项恢复为 Startup\\dsh-hud.lnk。"
+        "会话角标只增不减：监听 agent/disposed / session/disposed，运行中的代理/会话离开注册表时立即从计数移除并刷新角标，不再依赖可能缺失的 idle 事件。",
+        "角标只统计用户可见的顶层会话，不再统计子代理（session.header.origin === 'subagent'）——一个任务派生子代理不再把数字顶高。",
+        "同一 DSH 宿主内插件重载后只保留最新的 status watcher 写 control.json，避免旧实例的 15 秒心跳用过期计数覆盖新值。"
       ]
     },
     {
       "title": "升级",
       "items": [
-        "npm：把 dsh-hud-capsule 更新到 0.9.9（内含 @dsh-hud/token-bridge 1.1.4）。",
-        "应用端：面板「检查更新」可下载 0.9.9（约 0.6 MB 的 app.asar）；本次修复主要在插件启动逻辑，更新插件并重启 DSH 生效。"
+        "npm：把 dsh-hud-capsule 更新到 0.9.10（内含 @dsh-hud/token-bridge 1.1.5），更新后重启一次 DSH 让旧插件实例卸载。",
+        "应用端：面板「检查更新」可下载 0.9.10（约 0.6 MB 的 app.asar）；本次核心修复在插件端。"
       ]
     }
   ]
