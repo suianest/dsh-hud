@@ -532,9 +532,11 @@ export function shouldNotifyTurn(event, session) {
 // P-19: the HUD app runs inside a Windows job whose UI restrictions make
 // GetForegroundWindow return NULL for its children (measured 2026-12-01), so
 // the foreground probe has to run from the DSH host instead. This watcher keeps
-// one PowerShell alive while the plugin is loaded and pushes a control message
-// whenever DSH becomes the foreground app.
-const FOREGROUND_PS = "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class FgW3 { [DllImport(\"user32.dll\")] public static extern IntPtr GetForegroundWindow(); [DllImport(\"user32.dll\")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p); }'; while ($true) { $n = '?'; try { $h = [FgW3]::GetForegroundWindow(); $p = 0; [void][FgW3]::GetWindowThreadProcessId($h, [ref]$p); if ($p -gt 0) { try { $n = [System.Diagnostics.Process]::GetProcessById([int]$p).ProcessName } catch { $n = '?' } } } catch { }; [Console]::Out.WriteLine($n); [Console]::Out.Flush(); Start-Sleep -Milliseconds 500 }";
+// one PowerShell alive while the plugin is loaded. "DSH foreground" here means
+// the DSH main window is open on the desktop: visible and not minimized. A
+// tray/background process with no open window reports "other", so completions
+// still leave a notification for the user. The window may be behind another app.
+const FOREGROUND_PS = "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class FgW5 { [DllImport(\"user32.dll\")] public static extern bool IsWindowVisible(IntPtr h); [DllImport(\"user32.dll\")] public static extern bool IsIconic(IntPtr h); }'; while ($true) { $n = 'other'; try { foreach ($p in [System.Diagnostics.Process]::GetProcessesByName('DeepSeek Harness')) { $h = $p.MainWindowHandle; if ($h.ToInt64() -ne 0 -and [FgW5]::IsWindowVisible($h) -and -not [FgW5]::IsIconic($h)) { $n = 'DeepSeek Harness'; break } } } catch { }; [Console]::Out.WriteLine($n); [Console]::Out.Flush(); Start-Sleep -Milliseconds 500 }";
 
 export function installForegroundWatch(opts) {
   const { sendControl, log, spawn: spawnImpl, after: setTimeoutImpl, cancel: clearTimeoutImpl } = opts;

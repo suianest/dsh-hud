@@ -57,6 +57,24 @@ test('P-19: the env kill-switch starts nothing', () => {
   process.env.DSH_HUD_NO_FOCUS_WATCH = '0';
 });
 
+test('window probe: DSH counts as foreground only while its window is open on the desktop', () => {
+  let script = '';
+  const child = new EventEmitter();
+  child.stdout = new EventEmitter();
+  child.killed = false;
+  child.kill = () => { child.killed = true; };
+  const stop = installForegroundWatch({
+    spawn: (_cmd, args) => { script = args[args.length - 1]; return child; },
+    sendControl: () => {},
+    log: () => {},
+  });
+  assert.match(script, /IsWindowVisible/);
+  assert.match(script, /IsIconic/);
+  assert.match(script, /GetProcessesByName\('DeepSeek Harness'\)/);
+  assert.doesNotMatch(script, /GetForegroundWindow/);
+  stop();
+});
+
 test('P-19: leaving DSH reports other and returning reports dsh immediately', () => {
   const { child, spawn } = fakeSpawn();
   const sent = [];

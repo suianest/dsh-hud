@@ -9,6 +9,16 @@
 - 插件（`plugin/package.json`）独立版本，改协议时双方 `protocolVersion` 必须对齐；
 - 每个版本的条目在发版前写好，正文直接复制进 GitHub Release。
 
+## [App 0.9.8] - 2026-12-28
+
+### Fixed
+- 重新定义「DSH 在前台」：改为判断 DSH 主窗口是否在桌面上打开（`IsWindowVisible` 且非最小化 `IsIconic`），不再依赖当前激活窗口 `GetForegroundWindow`。窗口开着但被其他应用遮住时也算在桌面上；最小化到任务栏/托盘（只有后台图标）不算。
+- 配合 0.9.7 通知规则：DSH 主窗口开着时完成通知按 option B 静默记录（不发光，由前台心跳/打开 DSH/点击胶囊清除）；只有后台图标、没有桌面窗口时仍照常记录并发光/留红点。面板打开时仍直接跳过。
+
+### Notes
+- 插件 `@dsh-hud/token-bridge` 升至 1.1.3（窗口探测脚本更新），`dsh-hud-capsule` 升至 0.9.8。
+
+## [App 0.9.7] - 2026-12-28
 ## [App 0.9.7] - 2026-12-28
 
 ### Changed
