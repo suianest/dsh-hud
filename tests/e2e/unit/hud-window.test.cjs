@@ -997,23 +997,19 @@ test('P-19: a stale foreground sample no longer suppresses the badge', () => {
   assert.equal(hud._notify.unread, 1);
 });
 
-test('2026-12-20: a single task finishing while DSH is in front is already seen (no dot)', () => {
+test('2026-12-28: a single task finishing while DSH is in front is recorded silently (no glow)', () => {
   const ctx = setup({ discovery: freshDiscovery() });
   const { hud, win } = boot(ctx);
 
   process.env.DSH_HUD_NO_FOCUS_WATCH = '0';
 
   hud.noteForeground({ app: 'dsh', at: Date.now() });
-  const statesBefore = win.webContents.sent.filter((m) => m.channel === 'hud:state').length;
   const ok = hud.setNotify({ kind: 'done', count: 1, sessionId: 's-one', running: 1 });
-  assert.equal(ok, true, 'the completion is consumed as seen');
-  assert.equal(hud._notify.unread, 0, 'no unread badge is left behind');
-  assert.equal(hud._notify.glowUntil, 0, 'no glow either');
-  assert.equal(
-    win.webContents.sent.filter((m) => m.channel === 'hud:state').length,
-    statesBefore,
-    'the capsule stays idle and no state update is needed'
-  );
+  assert.equal(ok, true, 'the completion is still recorded');
+  assert.equal(hud._notify.unread, 1, 'single task keeps the unread dot while DSH is in front');
+  assert.equal(hud._notify.glowUntil, 0, 'but it does not glow');
+  const last = win.webContents.sent.filter((m) => m.channel === 'hud:state').pop();
+  assert.deepEqual(last.payload.alert, { phase: 'dot', unread: 1 });
 });
 
 test('2026-12-28: every completion while the panel is open is skipped (single, parallel, batch)', () => {
@@ -1090,7 +1086,8 @@ test('2026-12-20: the foreground freshness window covers the 5 s heartbeat', () 
   hud._dshForegroundAt = Date.now() - 3_000;
   const ok = hud.setNotify({ kind: 'done', count: 1, sessionId: 's-fresh', running: 1 });
   assert.equal(ok, true);
-  assert.equal(hud._notify.unread, 0, 'a 3 s old DSH sample still counts as in front');
+  assert.equal(hud._notify.unread, 1, 'a 3 s old DSH sample still counts as in front (silent dot)');
+  assert.equal(hud._notify.glowUntil, 0, 'no glow while DSH is in front');
 });
 
 test('P-16: a completion arriving while the panel is open leaves no dot (user 2026-12-28)', () => {

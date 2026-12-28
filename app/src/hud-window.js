@@ -1478,16 +1478,10 @@ class HudWindow {
       return true;
     }
     const silentReason = this._notifySilentReason();
-    const taskCount = Number(data && data.running);
-    const completionCount = Number(data && data.count) || 1;
-    const singleTask = isDone && taskCount === 1 && completionCount <= 1;
-    if (silentReason && singleTask) {
-      this._log(`notify suppressed (seen: ${silentReason}, single task, session=${data && data.sessionId})`);
-      return true;
-    }
-    // User 2026-12-01 (option B): with multiple concurrent tasks finishing
-    // while DSH itself is in front, still record unread but do not light the
-    // capsule. The panel-open case is handled above and leaves no dot at all.
+    // User 2026-12-01 (option B) restored for every task count (user
+    // 2026-12-28): when DSH itself is in front, still record unread but do not
+    // light the capsule. The panel-open case is handled above and leaves no
+    // dot at all; there is no single-task special case here any more.
     if (silentReason) {
       const silent = notify.applyNotify(this._notify, data, Date.now(), { silent: true });
       if (!silent.changed) {

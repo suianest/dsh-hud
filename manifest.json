@@ -1,9 +1,9 @@
 {
-  "version": "0.9.6",
-  "notes": "• 面板打开时的完成提醒直接跳过：单任务、多任务并行或合并批次的完成通知到达时，只要面板处于打开状态，就不累计未读、不发光、不留红点；收起面板后不会残留红点。\n• 若面板打开时还存在旧未读会顺手清除；DSH 前台时的单任务静默规则保留。\n• npm：把 dsh-hud-capsule 更新到 0.9.6（内含 @dsh-hud/token-bridge 1.1.2）。\n• 应用端：面板「检查更新」可下载 0.9.6（约 0.6 MB 的 app.asar）；本次修复在应用端通知规则里，更新应用即可生效。",
+  "version": "0.9.7",
+  "notes": "• 去掉「DSH 在前台时单任务静默跳过」特例：DSH 在前台时，无论单任务、多任务并行还是合并批次到达的完成通知，都按 option B 记录静默未读（不发光），由后续 DSH 前台心跳或打开 DSH/点击胶囊清除。\n• 面板打开时仍然直接跳过完成通知：不累计未读、不发光、不留红点（0.9.6 规则保留）。\n• npm：把 dsh-hud-capsule 更新到 0.9.7（内含 @dsh-hud/token-bridge 1.1.2）。\n• 应用端：面板「检查更新」可下载 0.9.7（约 0.6 MB 的 app.asar）；本次修复在应用端通知规则里，更新应用即可生效。",
   "appAsar": {
-    "url": "https://github.com/suianest/dsh-hud/releases/download/v0.9.6/app.asar",
-    "sha256": "aa977ad7c9a978ba840d90682030c3e5d6c69e4c03c5ea8860001dc1d3b9bdf8",
-    "size": 631281
+    "url": "https://github.com/suianest/dsh-hud/releases/download/v0.9.7/app.asar",
+    "sha256": "62610d938cca72b5749189b5f2b8db0761e75fea2e3496f0602bb8bd35c26dd6",
+    "size": 631031
   }
 }

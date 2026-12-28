@@ -8,8 +8,8 @@ An always-on desktop capsule for **DeepSeek Harness (DSH)**: a 64 px whale bubbl
 520×720 panel with the full DSH Web UI embedded — talk to your agent, run commands and keep an eye on
 running tasks without switching back to a browser.
 
-- App (Electron companion) version: **0.9.6**
-- Plugin package (`dsh-hud-capsule`) version: **0.9.6**
+- App (Electron companion) version: **0.9.7**
+- Plugin package (`dsh-hud-capsule`) version: **0.9.7**
 - Windows 10 1809+ / Windows 11, x64
 
 ## How it works
@@ -22,6 +22,7 @@ the legacy scheduled task, and registers the `/dsh-hud` command.
 
 ## What's new in 0.9.x
 
+- **DSH 前台完成提醒修正（0.9.7）**：去掉「DSH 在前台时单任务静默跳过」特例；DSH 在前台时所有完成通知（单任务/多任务/批次）统一记录静默未读（不发光），由后续 DSH 前台心跳或打开 DSH/点击胶囊清除。面板打开时仍直接跳过、不留红点。
 - **面板打开时不再留红点（0.9.6）**：只要面板已打开，期间到达的所有完成通知（单任务、多任务并行、合并批次）都直接视为已看，不累计未读、不发光、不留红点；收起面板后不会再有残留红点。DSH 前台时的单任务静默规则保留。
 - **审批兼容与提醒修正（0.9.5）**：修复 DSH 0.3.0-rc.5 下 HUD 插件截断审批/提问结果、触发 dsh-im `approval settled` 并导致宿主退出的问题；单任务完成且 HUD 可见时不再留红点，DSH 切到后台会立即通知 HUD。`dsh-hud-capsule` 0.9.5 内含 `@dsh-hud/token-bridge` 1.1.2。
 - **DSH 0.3.x 兼容（0.9.4）**：适配 Cordis 4（根上下文符号）与新的登录地址来源 `webserver/entry-url`；DSH 升级到 0.3.0-rc.2 后 HUD 连接不上的问题已修复。DSH 0.3.x 用户请同时把 `dsh-hud-capsule` 升到 0.9.4。
@@ -29,7 +30,7 @@ the legacy scheduled task, and registers the `/dsh-hud` command.
 - **更新公告**：命令面板新增「更新公告 · vX」，打开只读卡片逐条列本版改动，可复制、可跳 GitHub；检查更新发现新版本时，对话框也会直接列出新版本要点。
 - **测试钩子**：`DSH_HUD_MANIFEST_URL` 可把检查更新指向本地 manifest，便于离线验证升级流程（见 `docs/update-test-env.md`）。
 
-## Known issues (0.9.6)
+## Known issues (0.9.7)
 
 - **多屏 / 跨 DPI 未验证**：开发机只有一块 2560×1600 屏。多显示器、150% 缩放下如遇胶囊或面板位置偏移，请附显示器布局与缩放比例的截图开 issue。
 - **npm tarball 首次 404**：发布后 Cloudflare 负缓存 300 秒内可能返回 404，等待约 5 分钟即可恢复（0.9.3 已确认恢复 200，shasum 一致）。
