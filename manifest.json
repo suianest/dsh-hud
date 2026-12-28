@@ -1,9 +1,9 @@
 {
-  "version": "0.9.4",
-  "notes": "• 兼容 DSH 0.3.x（Cordis 4）：插件不再读取被移除的 ctx.root，修复加载时报 cannot get property \"root\" without inject 导致 HUD 无法连接的问题。\n• 兼容 DSH 0.3.x 的登录地址：connection.authenticatedUrl 移除后，改为从 webserver/entry-url 事件获取带 token 的地址并刷新 discovery.json。\n• DSH 重启或端口变化后，HUD 能重新拿到当前端口与 token，面板不再停在「连接不上」。\n• 已在用 0.9.3：面板「检查更新」会显示本页要点，点击「下载并重启」只下载约 0.6 MB 的 app.asar。",
+  "version": "0.9.5",
+  "notes": "• DSH 0.3.0-rc.5 审批/提问兼容：审批与提问监听器原样返回瀑布流结果，修复升级 DSH 后审批变成不可用、并触发 dsh-im「approval settled」导致宿主报错退出的问题。\n• 任务完成提醒：单个任务完成且面板已打开或 DSH 在前台时直接视为已看，不再累计未读、不留红点；多任务并行完成仍保留红点。\n• 前台切换：DSH 切到其他应用时插件立即通知 HUD，配合 7 秒新鲜窗口兜底，避免切走后红点残留或切回后误清。\n• 自动启动与快捷方式修复：DSH 更新或安装路径变化后，开始菜单、桌面和开机启动快捷方式会自动校正到当前安装位置；快捷方式写入瞬时失败时不再错误降级为 .vbs。",
   "appAsar": {
-    "url": "https://github.com/suianest/dsh-hud/releases/download/v0.9.4/app.asar",
-    "sha256": "4afd80193c60fcf62b1a7d8f115409bdec04390aea239a2bdac0b1f57746ab66",
-    "size": 629687
+    "url": "https://github.com/suianest/dsh-hud/releases/download/v0.9.5/app.asar",
+    "sha256": "cfc9284a140f55518d6761e50fc482a699ce23d0eb230fe1ec72e32489585ae4",
+    "size": 631506
   }
 }

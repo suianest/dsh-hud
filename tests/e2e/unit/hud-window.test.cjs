@@ -997,6 +997,92 @@ test('P-19: a stale foreground sample no longer suppresses the badge', () => {
   assert.equal(hud._notify.unread, 1);
 });
 
+test('2026-12-20: a single task finishing while DSH is in front is already seen (no dot)', () => {
+  const ctx = setup({ discovery: freshDiscovery() });
+  const { hud, win } = boot(ctx);
+
+  process.env.DSH_HUD_NO_FOCUS_WATCH = '0';
+
+  hud.noteForeground({ app: 'dsh', at: Date.now() });
+  const statesBefore = win.webContents.sent.filter((m) => m.channel === 'hud:state').length;
+  const ok = hud.setNotify({ kind: 'done', count: 1, sessionId: 's-one', running: 1 });
+  assert.equal(ok, true, 'the completion is consumed as seen');
+  assert.equal(hud._notify.unread, 0, 'no unread badge is left behind');
+  assert.equal(hud._notify.glowUntil, 0, 'no glow either');
+  assert.equal(
+    win.webContents.sent.filter((m) => m.channel === 'hud:state').length,
+    statesBefore,
+    'the capsule stays idle and no state update is needed'
+  );
+});
+
+test('2026-12-20: a single task finishing while the panel is open leaves no dot', () => {
+  const ctx = setup({ discovery: freshDiscovery() });
+  const { hud, win } = boot(ctx);
+
+  hud.showPanel();
+  assert.equal(hud.mode, 'panel');
+
+  const ok = hud.setNotify({ kind: 'done', count: 1, sessionId: 's-panel-one', running: 1 });
+  assert.equal(ok, true);
+  assert.equal(hud._notify.unread, 0, 'no leftover dot after collapsing the panel');
+  const last = win.webContents.sent.filter((m) => m.channel === 'hud:state').pop();
+  assert.equal('alert' in last.payload, false);
+});
+
+test('2026-12-20: a multi-task completion while DSH is in front keeps the silent dot', () => {
+  const ctx = setup({ discovery: freshDiscovery() });
+  const { hud, win } = boot(ctx);
+
+  process.env.DSH_HUD_NO_FOCUS_WATCH = '0';
+
+  hud.noteForeground({ app: 'dsh', at: Date.now() });
+  const ok = hud.setNotify({ kind: 'done', count: 1, sessionId: 's-multi', running: 2 });
+  assert.equal(ok, true);
+  assert.equal(hud._notify.unread, 1, 'the dot is still recorded for the other task');
+  assert.equal(hud._notify.glowUntil, 0, 'but it never glows while DSH is in front');
+  const last = win.webContents.sent.filter((m) => m.channel === 'hud:state').pop();
+  assert.deepEqual(last.payload.alert, { phase: 'dot', unread: 1 });
+});
+
+test('2026-12-20: several completions in one batch never count as a single task', () => {
+  const ctx = setup({ discovery: freshDiscovery() });
+  const { hud } = boot(ctx);
+
+  hud.showPanel();
+  const ok = hud.setNotify({ kind: 'done', count: 2, sessionId: 's-batch', running: 1 });
+  assert.equal(ok, true);
+  assert.equal(hud._notify.unread, 2, 'count > 1 keeps the dot record');
+  assert.equal(hud._notify.glowUntil, 0);
+});
+
+test('2026-12-20: leaving DSH immediately invalidates the foreground state', () => {
+  const ctx = setup({ discovery: freshDiscovery() });
+  const { hud } = boot(ctx);
+
+  process.env.DSH_HUD_NO_FOCUS_WATCH = '0';
+
+  hud.noteForeground({ app: 'dsh', at: Date.now() });
+  hud.noteForeground({ app: 'other', at: Date.now() });
+  const ok = hud.setNotify({ kind: 'done', count: 1, sessionId: 's-left', running: 1 });
+  assert.equal(ok, true);
+  assert.equal(hud._notify.unread, 1, 'no longer in front, so announce normally');
+  assert.ok(hud._notify.glowUntil > Date.now() - 1000, 'the glow is armed again');
+});
+
+test('2026-12-20: the foreground freshness window covers the 5 s heartbeat', () => {
+  const ctx = setup({ discovery: freshDiscovery() });
+  const { hud } = boot(ctx);
+
+  process.env.DSH_HUD_NO_FOCUS_WATCH = '0';
+
+  hud.noteForeground({ app: 'dsh', at: Date.now() });
+  hud._dshForegroundAt = Date.now() - 3_000;
+  const ok = hud.setNotify({ kind: 'done', count: 1, sessionId: 's-fresh', running: 1 });
+  assert.equal(ok, true);
+  assert.equal(hud._notify.unread, 0, 'a 3 s old DSH sample still counts as in front');
+});
+
 test('P-16: a completion arriving while the panel is open is recorded as a dot', () => {
   const ctx = setup({ discovery: freshDiscovery() });
   const { hud, win } = boot(ctx);

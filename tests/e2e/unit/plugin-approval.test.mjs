@@ -145,8 +145,12 @@ test('approval: a decision for an unseen request stays quiet', () => {
 test('approval: an auto-allowed waterfall request does not open the wait', () => {
   const h = harness();
   let passed = 0;
-  h.handlers.get('approval/request')({ agent: 'a', callId: 'c1', toolName: 'read_file' }, () => { passed += 1; });
+  const answer = h.handlers.get('approval/request')(
+    { agent: 'a', callId: 'c1', toolName: 'read_file' },
+    () => { passed += 1; return 'allowed-once'; },
+  );
   assert.equal(passed, 1);
+  assert.equal(answer, 'allowed-once', 'the waterfall result must pass through unchanged');
   assert.deepEqual(h.sent, [], 'auto-allowed calls must not light the amber band');
   assert.equal(h.logs[0], 'approval requested: read_file');
 });
@@ -167,8 +171,12 @@ test('approval: waterfall and durable record of one call count once', () => {
 test('approval: the waterfall question source is pass-through only', () => {
   const h = harness();
   let passed = 0;
-  h.handlers.get('user-questions/request')({ questions: [] }, () => { passed += 1; });
+  const answer = h.handlers.get('user-questions/request')(
+    { questions: [] },
+    () => { passed += 1; return 'answered'; },
+  );
   assert.equal(passed, 1);
+  assert.equal(answer, 'answered', 'the question waterfall result must pass through unchanged');
   assert.deepEqual(h.sent, []);
 });
 

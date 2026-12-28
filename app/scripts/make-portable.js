@@ -33,7 +33,12 @@ const APP_DIR = process.env.DSH_HUD_APP_DIR
   : path.resolve(__dirname, '..');
 const ROOT = path.resolve(APP_DIR, '..');
 const ELECTRON_DIST = path.join(ROOT, 'runtime', 'node_modules', 'electron', 'dist');
-const OUT_DIR = path.join(ROOT, 'dist', 'win-unpacked');
+// DSH_HUD_OUT_DIR lets a build go to a separate directory when the default
+// dist/win-unpacked is locked by another process (for example the running
+// HUD/DSH host on Windows). Default path is unchanged.
+const OUT_DIR = process.env.DSH_HUD_OUT_DIR
+  ? path.resolve(process.env.DSH_HUD_OUT_DIR)
+  : path.join(ROOT, 'dist', 'win-unpacked');
 // P-06: the Electron runtime (exe/resources/dll/locales) lives in OUT_DIR/app/;
 // the root only holds launcher files (lnk/cmd/README.txt) so users never
 // double-click the raw exe (which crashes before JS runs, 0x80000003).

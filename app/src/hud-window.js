@@ -1466,10 +1466,24 @@ class HudWindow {
   // P-16: the host plugin reports a finished turn. Only `done` is visualised;
   // everything else is logged and ignored (user 2026-11-29).
   setNotify(data) {
+    // User 2026-12-20: when only one task was in flight and the user is already
+    // looking at it (panel open or DSH in front), the completion has been seen:
+    // do not glow, do not count unread, and leave no dot. The goal is to avoid
+    // a redundant click for a single conversation; with multiple concurrent
+    // tasks the old "record a dot without glowing" behaviour stays so the other
+    // tasks are not missed.
+    const silentReason = this._notifySilentReason();
+    const isDone = data && data.kind === 'done';
+    const taskCount = Number(data && data.running);
+    const completionCount = Number(data && data.count) || 1;
+    const singleTask = isDone && taskCount === 1 && completionCount <= 1;
+    if (silentReason && singleTask) {
+      this._log(`notify suppressed (seen: ${silentReason}, single task, session=${data && data.sessionId})`);
+      return true;
+    }
     // User 2026-12-01 (option B): a completion that is already on screen still
     // counts as unread, but must not light the capsule — only the dot remains as
     // a record. Two cases qualify: the panel is open, or DSH itself is in front.
-    const silentReason = this._notifySilentReason();
     if (silentReason) {
       const silent = notify.applyNotify(this._notify, data, Date.now(), { silent: true });
       if (!silent.changed) {
@@ -1544,7 +1558,13 @@ class HudWindow {
   // so detection must live on the DSH side (measured 2026-12-01).
   noteForeground(data) {
     if (process.env.DSH_HUD_NO_FOCUS_WATCH === '1') return;
-    if (!data || data.app !== 'dsh') return;
+    if (!data || typeof data !== 'object') return;
+    if (data.app !== 'dsh') {
+      // The plugin now reports leaving DSH as well; invalidate immediately
+      // instead of relying on the freshness window to expire.
+      this._dshForegroundAt = 0;
+      return;
+    }
     this._dshForegroundAt = Date.now();
     if (this._notify.unread > 0) {
       this.clearNotify('dsh-focus');
@@ -2442,6 +2462,8 @@ const REVEAL_FALLBACK_MS = 160;
 // R-6: while one approval is already open, remind at most this often.
 const PENDING_TOAST_COOLDOWN_MS = 30_000;
 // P-19: a long-lived watcher streams the foreground process name; the badge
-// only clears on two consecutive DSH samples. FOCUS_FRESH_MS bounds how old a
-// sample may be before it is ignored for the "was DSH in front?" decision.
-const FOCUS_FRESH_MS = 1000;
+// only clears on two consecutive DSH samples. DSH sends a foreground heartbeat
+// at most every 5 s while it stays in front, and now sends an explicit "other"
+// message when it loses focus. FOCUS_FRESH_MS is only the fallback for an old
+// plugin (no "other" message), so it must cover the 5 s heartbeat plus margin.
+const FOCUS_FRESH_MS = 7000;

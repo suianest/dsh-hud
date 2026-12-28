@@ -56,3 +56,32 @@ test('P-19: the env kill-switch starts nothing', () => {
   stop();
   process.env.DSH_HUD_NO_FOCUS_WATCH = '0';
 });
+
+test('P-19: leaving DSH reports other and returning reports dsh immediately', () => {
+  const { child, spawn } = fakeSpawn();
+  const sent = [];
+  const stop = installForegroundWatch({
+    spawn,
+    sendControl: (action, data) => sent.push({ action, data }),
+    log: () => {},
+  });
+
+  line(child, 'DeepSeek Harness');
+  line(child, 'DeepSeek Harness');
+  assert.equal(sent.length, 1, 'DSH focus is reported');
+  assert.equal(sent[0].data.app, 'dsh');
+
+  line(child, 'chrome');
+  assert.equal(sent.length, 1, 'one non-DSH sample is ignored');
+  line(child, 'chrome');
+  assert.equal(sent.length, 2, 'two samples in a row report leaving DSH');
+  assert.equal(sent[1].data.app, 'other');
+  line(child, 'chrome');
+  assert.equal(sent.length, 2, 'staying away does not repeat the message');
+
+  line(child, 'DeepSeek Harness');
+  line(child, 'DeepSeek Harness');
+  assert.equal(sent.length, 3, 'returning to DSH is reported right away');
+  assert.equal(sent[2].data.app, 'dsh');
+  stop();
+});

@@ -545,6 +545,8 @@ export function installForegroundWatch(opts) {
 
   let child = null;
   let hits = 0;
+  let otherHits = 0;
+  let lastReported = '';
   let lastSentAt = 0;
   let lastSampleAt = 0;
   let watchdog = null;
@@ -555,11 +557,22 @@ export function installForegroundWatch(opts) {
     const isDsh = /^deepseek harness$/i.test(line);
     if (!isDsh) {
       hits = 0;
+      otherHits += 1;
+      // Tell the HUD promptly when DSH loses the foreground; otherwise it has
+      // to wait for the freshness window to expire before trusting a new state.
+      if (otherHits >= 2 && lastReported === 'dsh') {
+        lastReported = 'other';
+        log('foreground: other');
+        try { sendControl('foreground', { app: 'other', at: Date.now() }); } catch { /* best effort */ }
+      }
       return;
     }
+    otherHits = 0;
     hits += 1;
-    if (hits >= 2 && Date.now() - lastSentAt > 5000) {
-      lastSentAt = Date.now();
+    const now = Date.now();
+    if (hits >= 2 && (lastReported !== 'dsh' || now - lastSentAt > 5000)) {
+      lastReported = 'dsh';
+      lastSentAt = now;
       log('foreground: dsh');
       try { sendControl('foreground', { app: 'dsh', at: lastSentAt }); } catch { /* best effort */ }
     }
@@ -955,7 +968,11 @@ export function installApprovalWatch({ ctx, sendControl, log = () => {} } = {}) 
     } catch (err) {
       log('approval request handler failed: ' + (err && err.message));
     }
-    if (typeof next === 'function') next();
+    // DSH 0.3's approval service awaits the waterfall's *return value* and
+    // normalizes undefined to 'unavailable'. Calling next() without returning
+    // its result silently vetoes every answerer behind this observer (and
+    // makes a pending IM approval look settled while dsh-im is still waiting).
+    return typeof next === 'function' ? next() : undefined;
   };
   const offApprovalRequest = ctx.on('approval/request', onApprovalRequest);
 
@@ -965,7 +982,7 @@ export function installApprovalWatch({ ctx, sendControl, log = () => {} } = {}) 
     } catch {
       /* logging only */
     }
-    if (typeof next === 'function') next();
+    return typeof next === 'function' ? next() : undefined;
   };
   const offQuestionRequest = ctx.on('user-questions/request', onQuestionRequest);
   const onSessionEvent = (_session, event) => {
@@ -1212,6 +1229,7 @@ export function installTurnNotify({
   if (!on) return () => {};
 
   const lastAt = new Map(); // sessionId → epoch ms of its last announced turn
+  const running = new Set(); // top-level sessionIds whose turn is in flight
   let pending = null; // { count, sessionId, at } | null
   let flushTimer = null;
 
@@ -1221,7 +1239,13 @@ export function installTurnNotify({
     pending = null;
     if (!batch || batch.count <= 0) return;
     try {
-      sendControl('notify', { kind: 'done', count: batch.count, sessionId: batch.sessionId, at: Date.now() });
+      sendControl('notify', {
+        kind: 'done',
+        count: batch.count,
+        sessionId: batch.sessionId,
+        running: batch.running || 1,
+        at: Date.now(),
+      });
       log('notify: turn done session=' + batch.sessionId + ' queued=' + batch.count);
     } catch (err) {
       log('notify handler failed: ' + (err?.message ?? err));
@@ -1230,8 +1254,20 @@ export function installTurnNotify({
 
   const handler = (session, event) => {
     try {
-      if (!shouldNotifyTurn(event, session)) return;
       const sessionId = String(session?.id ?? session?.header?.id ?? 'unknown');
+      const subagent = session?.header?.origin === 'subagent';
+      const type = event && event.type;
+      // Track how many top-level tasks were in flight at the completion. The
+      // HUD uses this to tell a single-task "already seen" completion (no dot)
+      // apart from a multi-task one (keep the dot so other tasks are not missed).
+      if (!subagent && type === 'turn/start') running.add(sessionId);
+      let runningAtEnd = 0;
+      if (!subagent && type === 'turn/end') {
+        running.add(sessionId);
+        runningAtEnd = running.size;
+        running.delete(sessionId);
+      }
+      if (!shouldNotifyTurn(event, session)) return;
       const at = now();
       const prev = lastAt.get(sessionId);
       if (prev !== undefined && at - prev < NOTIFY_DEDUPE_MS) return;
@@ -1243,10 +1279,11 @@ export function installTurnNotify({
           if (at - stamp >= NOTIFY_DEDUPE_MS) lastAt.delete(id);
         }
       }
-      if (!pending) pending = { count: 0, sessionId, at };
+      if (!pending) pending = { count: 0, sessionId, at, running: 0 };
       pending.count += 1;
       pending.sessionId = sessionId;
       pending.at = at;
+      if (runningAtEnd > pending.running) pending.running = runningAtEnd;
       if (flushTimer === null) {
         flushTimer = setTimer(flush, NOTIFY_FLUSH_MS);
         if (flushTimer && typeof flushTimer.unref === 'function') flushTimer.unref();
@@ -1270,6 +1307,7 @@ export function installTurnNotify({
     flushTimer = null;
     pending = null;
     lastAt.clear();
+    running.clear();
     if (typeof off === 'function') {
       try {
         off();
@@ -2369,8 +2407,8 @@ const PROTOCOL_VERSION = 1;
     }
     // Packaged builds prefer a plain .lnk: Windows treats it as an application
     // shortcut, so no console and no script host are involved (2026-12-03).
-    // Creation runs at most once - an existing shortcut is reused as-is, which
-    // keeps the COM/PowerShell hop out of the normal startup path.
+    // Always rewrite it on apply so a shortcut left behind by an older install
+    // path (or deleted dist folder) is repaired instead of silently reused.
     if (packaged && process.env.DSH_HUD_AUTOSTART_LNK !== '0') {
       const made = await ensureStartupShortcut(packaged);
       if (made) {
@@ -2388,32 +2426,37 @@ const PROTOCOL_VERSION = 1;
     return vbs;
   }
   let startupLnkInstalled = null;
-  // Writes Startup\dsh-hud.lnk through WScript.Shell (Medium host). A missing
-  // shortcut is the only thing that triggers the hop; after that we just verify
-  // the file exists. Failure returns null so the caller can fall back to .vbs.
+  // Writes Startup\dsh-hud.lnk through WScript.Shell (Medium host). It is
+  // rewritten on every apply so stale targets are repaired. Failure returns
+  // null so the caller can fall back to .vbs.
   async function ensureStartupShortcut(packaged) {
     // Tests run with this guard and must not spawn PowerShell or touch the real
     // Startup folder; they cover the .vbs fallback instead.
     if (process.env.DSH_HUD_NO_STARTMENU === '1') return null;
     const lnk = startupLnkFile();
-    if (existsSync(lnk)) {
-      startupLnkInstalled = lnk;
-      return lnk;
-    }
     await mkdir(path.dirname(lnk), { recursive: true });
     const args = '--no-sandbox --user-data-dir="' + packaged.udd + '"';
     const ps = [
       "$ErrorActionPreference = 'Stop';",
       '$ws = New-Object -ComObject WScript.Shell;',
-      "$lnk = $ws.CreateShortcut('" + psQuote(lnk) + "');",
-      "$lnk.TargetPath = '" + psQuote(packaged.exe) + "';",
-      "$lnk.Arguments = '" + psQuote(args) + "';",
-      "$lnk.WorkingDirectory = '" + psQuote(path.dirname(packaged.exe)) + "';",
-      "$lnk.IconLocation = '" + psQuote(packaged.exe + ',0') + "';",
-      "$lnk.Description = 'DSH HUD';",
-      '$lnk.Save();',
-      "$chk = $ws.CreateShortcut('" + psQuote(lnk) + "');",
-      "if ((Test-Path -LiteralPath '" + psQuote(lnk) + "') -and ($chk.TargetPath -eq '" + psQuote(packaged.exe) + "')) { 'ok' } else { 'bad:' + $chk.TargetPath }",
+      "$p = '" + psQuote(lnk) + "';",
+      "$wantExe = '" + psQuote(packaged.exe) + "';",
+      "$wantArgs = '" + psQuote(args) + "';",
+      "$wantDir = '" + psQuote(path.dirname(packaged.exe)) + "';",
+      '$lnk = $ws.CreateShortcut($p);',
+      // Skip the write when the existing shortcut already points at the right
+      // exe: rewriting a just-created .lnk while Explorer reads it can throw
+      // FileLoadException and would wrongly downgrade a healthy .lnk to .vbs.
+      'if (($lnk.TargetPath -ne $wantExe) -or ($lnk.Arguments -ne $wantArgs) -or ($lnk.WorkingDirectory -ne $wantDir)) {',
+      '  $lnk.TargetPath = $wantExe;',
+      '  $lnk.Arguments = $wantArgs;',
+      '  $lnk.WorkingDirectory = $wantDir;',
+      "  $lnk.IconLocation = '" + psQuote(packaged.exe + ',0') + "';",
+      "  $lnk.Description = 'DSH HUD';",
+      '  try { $lnk.Save() } catch { }',
+      '}',
+      '$chk = $ws.CreateShortcut($p);',
+      "if ((Test-Path -LiteralPath $p) -and ($chk.TargetPath -eq $wantExe) -and ($chk.Arguments -eq $wantArgs)) { 'ok' } else { 'bad:' + $chk.TargetPath }",
     ].join(' ');
     const { code, out } = await runPowerShell(ps);
     if (code === 0 && /(^|\s)ok\s*$/.test(out) && existsSync(lnk)) {
@@ -2469,14 +2512,6 @@ const PROTOCOL_VERSION = 1;
   // write; the HUD keeps its own attempt as a fallback for Medium launches.
   const startMenuLink = () =>
     path.join(process.env.APPDATA || '', 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'DSH HUD.lnk');
-  // Users look for the app on the desktop first, so install both links (P-08).
-  const desktopLink = () => {
-    const home = process.env.USERPROFILE || '';
-    const oneDrive = path.join(home, 'OneDrive', 'Desktop');
-    return {
-      candidates: [path.join(home, 'Desktop', 'DSH HUD.lnk'), path.join(oneDrive, 'DSH HUD.lnk')],
-    };
-  };
   const psQuote = (s) => String(s).replace(/'/g, "''");
   const runPowerShell = (command, timeoutMs = 15_000) =>
     new Promise((resolve) => {
@@ -2509,29 +2544,36 @@ const PROTOCOL_VERSION = 1;
     const packaged = packagedLauncher();
     if (!packaged) return null;
     const link = startMenuLink();
-    const links = [link];
-    // Desktop: prefer the folder that already exists (OneDrive-redirected
-    // desktops are common on Windows 11).
-    const desk = desktopLink().candidates.find((p) => existsSync(path.dirname(p)));
-    if (desk) links.push(desk);
-    if (links.every((p) => existsSync(p))) return link;
     await mkdir(path.dirname(link), { recursive: true });
     const args = '--no-sandbox --user-data-dir="' + packaged.udd + '"';
+    // Resolve the real Desktop through the shell known folder; USERPROFILE\Desktop
+    // often still exists on OneDrive-redirected machines while the visible
+    // desktop lives at OneDrive\Desktop. Existing .lnk files are rewritten so a
+    // stale install path cannot keep the shortcut broken.
     const ps = [
       "$ErrorActionPreference = 'Stop';",
       '$ws = New-Object -ComObject WScript.Shell;',
-      "foreach ($p in @('" + links.map(psQuote).join("','") + "')) {",
+      "$links = @('" + psQuote(link) + "', (Join-Path ([Environment]::GetFolderPath('Desktop')) 'DSH HUD.lnk'));",
+      "$wantExe = '" + psQuote(packaged.exe) + "';",
+      "$wantArgs = '" + psQuote(args) + "';",
+      "$wantDir = '" + psQuote(path.dirname(packaged.exe)) + "';",
+      'foreach ($p in $links) {',
+      "  if (-not (Test-Path -LiteralPath (Split-Path -Parent $p))) { continue }",
       '  $lnk = $ws.CreateShortcut($p);',
-      "  $lnk.TargetPath = '" + psQuote(packaged.exe) + "';",
-      "  $lnk.Arguments = '" + psQuote(args) + "';",
-      "  $lnk.WorkingDirectory = '" + psQuote(path.dirname(packaged.exe)) + "';",
-      "  $lnk.IconLocation = '" + psQuote(packaged.exe + ',0') + "';",
-      "  $lnk.Description = 'DSH HUD';",
-      '  $lnk.Save();',
+      '  if (($lnk.TargetPath -ne $wantExe) -or ($lnk.Arguments -ne $wantArgs) -or ($lnk.WorkingDirectory -ne $wantDir)) {',
+      '    $lnk.TargetPath = $wantExe;',
+      '    $lnk.Arguments = $wantArgs;',
+      '    $lnk.WorkingDirectory = $wantDir;',
+      "    $lnk.IconLocation = '" + psQuote(packaged.exe + ',0') + "';",
+      "    $lnk.Description = 'DSH HUD';",
+      '    try { $lnk.Save() } catch { }',
+      '  }',
       '}',
+      "$start = $ws.CreateShortcut('" + psQuote(link) + "');",
+      "if ((Test-Path -LiteralPath '" + psQuote(link) + "') -and ($start.TargetPath -eq $wantExe) -and ($start.Arguments -eq $wantArgs)) { 'ok' } else { 'bad:' + $start.TargetPath }",
     ].join(' ');
     const { code, out } = await runPowerShell(ps);
-    if (code === 0) {
+    if (code === 0 && /(^|\s)ok\s*$/.test(out)) {
       startMenuLinkInstalled = link;
       log('start-menu shortcut installed:', link);
       return link;

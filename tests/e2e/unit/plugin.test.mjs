@@ -31,6 +31,9 @@ process.env.DSH_HUD_NO_AUTO_INSTALL = '1';
 // P-14(A): the update check would hit registry.npmjs.org — never in unit tests.
 process.env.DSH_HUD_NO_PLUGIN_UPDATE = '1';
 process.env.DSH_HUD_AUTOSTART_WITH_DSH = '0';
+// Keep every apply() away from the real logon Startup folder; withPackagedHud
+// swaps in its own temporary APPDATA slice on top of this one.
+process.env.APPDATA = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-hud-test-roaming-'));
 
 const HERE = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
 const ROOT = path.resolve(HERE, '..', '..', '..');

@@ -9,6 +9,29 @@
 - 插件（`plugin/package.json`）独立版本，改协议时双方 `protocolVersion` 必须对齐；
 - 每个版本的条目在发版前写好，正文直接复制进 GitHub Release。
 
+## [App 0.9.5] - 2026-12-28
+
+### Fixed
+- DSH 0.3.0-rc.5 审批/提问 waterfall 兼容：HUD 插件监听 `approval/request`、`user-questions/request` 后原样返回 `next()` 的结果；修复升级 DSH 后审批结果被 HUD 吃成 `unavailable`，进而触发 dsh-im `Error: approval settled`、宿主提示「应用无法启动或已意外停止」的问题。
+- 任务完成提醒：单个顶层任务完成且面板已打开或 DSH 在前台时直接计为已看，不再累计未读、不留红点；多任务并行完成仍保留红点。
+- 前台切换：插件在 DSH 切到其他应用时立即通知 HUD（配合 7 秒新鲜窗口兜底），避免切走后红点残留或切回后误清。
+- 自动启动与快捷方式修复：DSH 更新或安装路径变化后，开始菜单、桌面和开机启动快捷方式会自动校正到当前安装位置；快捷方式写入瞬时失败时不再错误降级为 `.vbs`。
+
+### Notes
+- npm 插件包 `dsh-hud-capsule@0.9.5` 内含 `@dsh-hud/token-bridge` 1.1.2；DSH 0.3.x 用户升级插件即可，无需降级 DSH。
+- 应用界面无变化，`app.asar` 更新版本与随包更新公告。
+
+## [Plugin 1.1.2] - 2026-12-28
+
+### Fixed
+- 兼容 DSH 0.3.0-rc.5 的审批/提问 waterfall：`approval/request`、`user-questions/request` 监听器把 `next()` 的返回值原样返回，不再截断审批结果。
+- 前台监听：DSH 失去前台时上报 `foreground {app:'other'}`；DSH 在前台时立即或每 5 秒心跳一次。
+- 完成通知：顶层会话 `turn/start` / `turn/end` 计数随 notify 上报 `running`，供 HUD 判断单任务静默与多任务红色提醒。
+- 自动启动/快捷方式：开始菜单、桌面、开机启动快捷方式按现有目标比对并自动修复（桌面路径走系统真实 Desktop）；瞬时文件占用时保留 `.lnk`，避免错误降级 `.vbs`；测试隔离 `APPDATA`，不再改动真实启动项。
+
+### Notes
+- 兼容 DSH 0.3.x 的 Cordis 4 根上下文与 `webserver/entry-url` 签名地址（自 1.1.1 起）。
+
 ## [App 0.9.4] - 2026-12-15
 
 ### Fixed

@@ -243,3 +243,30 @@ test('notify: a malformed session cannot throw out of the handler', () => {
   assert.equal(h.timers.size, 0, 'the failed event did not open a batch');
 });
 
+test('notify: reports how many top-level tasks were running at completion', () => {
+  const h = harness();
+
+  // One task on its own.
+  h.emit(session('a', 'top'), turnStart());
+  h.emit(session('a', 'top'), turnEnd('completed'));
+  h.flush();
+  assert.equal(h.sent[0].data.running, 1, 'a lone task reports running=1');
+
+  // Two tasks in flight; the first one to finish still sees both.
+  h.emit(session('b', 'top'), turnStart());
+  h.emit(session('c', 'top'), turnStart());
+  h.emit(session('b', 'top'), turnEnd('completed'));
+  h.emit(session('c', 'top'), turnEnd('completed'));
+  h.flush();
+  assert.equal(h.sent[1].data.running, 2, 'the batch remembers the peak concurrency');
+  assert.equal(h.sent[1].data.count, 2);
+});
+
+test('notify: subagent turns do not inflate the task count', () => {
+  const h = harness();
+  h.emit(session('sub1', 'subagent'), turnStart());
+  h.emit(session('a', 'top'), turnStart());
+  h.emit(session('a', 'top'), turnEnd('completed'));
+  h.flush();
+  assert.equal(h.sent[0].data.running, 1, 'only top-level tasks count');
+});
