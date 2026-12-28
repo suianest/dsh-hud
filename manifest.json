@@ -1,9 +1,9 @@
 {
-  "version": "0.9.5",
-  "notes": "• DSH 0.3.0-rc.5 审批/提问兼容：审批与提问监听器原样返回瀑布流结果，修复升级 DSH 后审批变成不可用、并触发 dsh-im「approval settled」导致宿主报错退出的问题。\n• 任务完成提醒：单个任务完成且面板已打开或 DSH 在前台时直接视为已看，不再累计未读、不留红点；多任务并行完成仍保留红点。\n• 前台切换：DSH 切到其他应用时插件立即通知 HUD，配合 7 秒新鲜窗口兜底，避免切走后红点残留或切回后误清。\n• 自动启动与快捷方式修复：DSH 更新或安装路径变化后，开始菜单、桌面和开机启动快捷方式会自动校正到当前安装位置；快捷方式写入瞬时失败时不再错误降级为 .vbs。",
+  "version": "0.9.6",
+  "notes": "• 面板打开时的完成提醒直接跳过：单任务、多任务并行或合并批次的完成通知到达时，只要面板处于打开状态，就不累计未读、不发光、不留红点；收起面板后不会残留红点。\n• 若面板打开时还存在旧未读会顺手清除；DSH 前台时的单任务静默规则保留。\n• npm：把 dsh-hud-capsule 更新到 0.9.6（内含 @dsh-hud/token-bridge 1.1.2）。\n• 应用端：面板「检查更新」可下载 0.9.6（约 0.6 MB 的 app.asar）；本次修复在应用端通知规则里，更新应用即可生效。",
   "appAsar": {
-    "url": "https://github.com/suianest/dsh-hud/releases/download/v0.9.5/app.asar",
-    "sha256": "cfc9284a140f55518d6761e50fc482a699ce23d0eb230fe1ec72e32489585ae4",
-    "size": 631506
+    "url": "https://github.com/suianest/dsh-hud/releases/download/v0.9.6/app.asar",
+    "sha256": "aa977ad7c9a978ba840d90682030c3e5d6c69e4c03c5ea8860001dc1d3b9bdf8",
+    "size": 631281
   }
 }

@@ -1016,7 +1016,7 @@ test('2026-12-20: a single task finishing while DSH is in front is already seen 
   );
 });
 
-test('2026-12-20: a single task finishing while the panel is open leaves no dot', () => {
+test('2026-12-28: every completion while the panel is open is skipped (single, parallel, batch)', () => {
   const ctx = setup({ discovery: freshDiscovery() });
   const { hud, win } = boot(ctx);
 
@@ -1028,6 +1028,15 @@ test('2026-12-20: a single task finishing while the panel is open leaves no dot'
   assert.equal(hud._notify.unread, 0, 'no leftover dot after collapsing the panel');
   const last = win.webContents.sent.filter((m) => m.channel === 'hud:state').pop();
   assert.equal('alert' in last.payload, false);
+
+  assert.equal(hud.setNotify({ kind: 'done', count: 1, sessionId: 's-panel-two', running: 3 }), true);
+  assert.equal(hud._notify.unread, 0, 'parallel tasks also leave no dot while the panel stays open');
+  assert.equal(hud._notify.glowUntil, 0, 'and never glow');
+
+  assert.equal(hud.setNotify({ kind: 'done', count: 4, sessionId: 's-panel-batch', running: 2 }), true);
+  assert.equal(hud._notify.unread, 0, 'a merged batch is skipped too');
+  const after = win.webContents.sent.filter((m) => m.channel === 'hud:state').pop();
+  assert.equal('alert' in after.payload, false);
 });
 
 test('2026-12-20: a multi-task completion while DSH is in front keeps the silent dot', () => {
@@ -1049,10 +1058,11 @@ test('2026-12-20: several completions in one batch never count as a single task'
   const ctx = setup({ discovery: freshDiscovery() });
   const { hud } = boot(ctx);
 
-  hud.showPanel();
+  process.env.DSH_HUD_NO_FOCUS_WATCH = '0';
+  hud.noteForeground({ app: 'dsh', at: Date.now() });
   const ok = hud.setNotify({ kind: 'done', count: 2, sessionId: 's-batch', running: 1 });
   assert.equal(ok, true);
-  assert.equal(hud._notify.unread, 2, 'count > 1 keeps the dot record');
+  assert.equal(hud._notify.unread, 2, 'count > 1 keeps the silent dot record while DSH is in front');
   assert.equal(hud._notify.glowUntil, 0);
 });
 
@@ -1083,19 +1093,19 @@ test('2026-12-20: the foreground freshness window covers the 5 s heartbeat', () 
   assert.equal(hud._notify.unread, 0, 'a 3 s old DSH sample still counts as in front');
 });
 
-test('P-16: a completion arriving while the panel is open is recorded as a dot', () => {
+test('P-16: a completion arriving while the panel is open leaves no dot (user 2026-12-28)', () => {
   const ctx = setup({ discovery: freshDiscovery() });
   const { hud, win } = boot(ctx);
 
   hud.showPanel();
   assert.equal(hud.mode, 'panel', 'the user is looking at the panel');
 
-  const ok = hud.setNotify({ kind: 'done', count: 1, sessionId: 's-panel' });
-  assert.equal(ok, true, 'option B: still recorded for when the panel is closed');
+  const ok = hud.setNotify({ kind: 'done', count: 2, sessionId: 's-panel' });
+  assert.equal(ok, true, 'the completion is consumed as already seen');
 
   const last = win.webContents.sent.filter((m) => m.channel === 'hud:state').pop();
-  assert.deepEqual(last.payload.alert, { phase: 'dot', unread: 1 }, 'only the dot, never a glow');
-  assert.equal(hud._notify.unread, 1, 'persisted for later');
+  assert.equal('alert' in last.payload, false, 'no glow and no dot');
+  assert.equal(hud._notify.unread, 0, 'not persisted for later');
 });
 
 test('P-16: opening the panel clears a badge that is already up', () => {

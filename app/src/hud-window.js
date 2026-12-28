@@ -1466,14 +1466,18 @@ class HudWindow {
   // P-16: the host plugin reports a finished turn. Only `done` is visualised;
   // everything else is logged and ignored (user 2026-11-29).
   setNotify(data) {
-    // User 2026-12-20: when only one task was in flight and the user is already
-    // looking at it (panel open or DSH in front), the completion has been seen:
-    // do not glow, do not count unread, and leave no dot. The goal is to avoid
-    // a redundant click for a single conversation; with multiple concurrent
-    // tasks the old "record a dot without glowing" behaviour stays so the other
-    // tasks are not missed.
-    const silentReason = this._notifySilentReason();
     const isDone = data && data.kind === 'done';
+    // User 2026-12-28: a completion that arrives while the panel is open has
+    // already been seen — skip it completely (no unread, no dot, no glow) for
+    // every task, single or parallel, and even for a merged batch. Otherwise
+    // collapsing the panel right after watching a completion left a red dot.
+    // Clear any pre-existing badge too, so the collapsed capsule starts clean.
+    if (isDone && this.mode === 'panel') {
+      if (this._notify.unread > 0) this.clearNotify('panel-open');
+      this._log(`notify skipped (seen: panel is open, running=${Number(data && data.running) || 0}, count=${Number(data && data.count) || 1}, session=${data && data.sessionId})`);
+      return true;
+    }
+    const silentReason = this._notifySilentReason();
     const taskCount = Number(data && data.running);
     const completionCount = Number(data && data.count) || 1;
     const singleTask = isDone && taskCount === 1 && completionCount <= 1;
@@ -1481,9 +1485,9 @@ class HudWindow {
       this._log(`notify suppressed (seen: ${silentReason}, single task, session=${data && data.sessionId})`);
       return true;
     }
-    // User 2026-12-01 (option B): a completion that is already on screen still
-    // counts as unread, but must not light the capsule — only the dot remains as
-    // a record. Two cases qualify: the panel is open, or DSH itself is in front.
+    // User 2026-12-01 (option B): with multiple concurrent tasks finishing
+    // while DSH itself is in front, still record unread but do not light the
+    // capsule. The panel-open case is handled above and leaves no dot at all.
     if (silentReason) {
       const silent = notify.applyNotify(this._notify, data, Date.now(), { silent: true });
       if (!silent.changed) {
@@ -1513,9 +1517,6 @@ class HudWindow {
 
   // Why a completion should not glow right now ('' means "announce normally").
   _notifySilentReason() {
-    if (this.mode === 'panel') {
-      return 'panel is open';
-    }
     if (this._dshIsForeground()) return 'dsh in foreground';
     return '';
   }
